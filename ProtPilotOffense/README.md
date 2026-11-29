@@ -1,4 +1,4 @@
-# Rotation Pilot 0.9.1
+# Rotation Pilot 0.9.2
 
 ## 0.9.1 stability fixes
 

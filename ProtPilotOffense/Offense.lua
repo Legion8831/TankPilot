@@ -1,4 +1,4 @@
--- Rotation Pilot 0.9.1. All recommendations require a manual player action.
+-- Rotation Pilot 0.9.2. All recommendations require a manual player action.
 local spells, class, profile = {}, nil, nil
 local needsScan, elapsed = true, 0
 local casts, effects, observedCooldowns = {}, {}, {}
@@ -212,7 +212,9 @@ local function aura(spell, unit)
         end
     end
     if present~=nil then
-        playerAuraCache[spell.id]={present=present,expiration=expiration,stacks=stacks}
+        local cached=playerAuraCache[spell.id] or {}
+        cached.present,cached.expiration,cached.stacks=present,expiration,stacks
+        playerAuraCache[spell.id]=cached
         return present,expiration,stacks
     end
     local cached=playerAuraCache[spell.id]
@@ -1035,12 +1037,19 @@ local function paintHealthBands()
 end
 local unlocked,preview=false,false
 local lastQueue={}
+local idle=false
+local nextAuraSnapshot=0
 local function update()
     if not settings then init() end
     if needsScan and not InCombatLockdown() then scan(); needsScan=false; registerDBM() end
     if ProtPilotOptions.Register then ProtPilotOptions.Register(ProtPilotSettingsAPI) end
     if not profile then frame:Hide(); return end
-    enemyCount=ProtPilotTargets and ProtPilotTargets.Update(settings.targetMode) or (settings.aoe and 4 or 1)
+    local combat=InCombatLockdown()
+    local target=read(UnitCanAttack,"player","target")==true
+        and read(UnitIsDeadOrGhost,"target")~=true
+    local targetMode=settings.targetMode
+    if targetMode=="auto" and not (combat or target) then targetMode="single" end
+    enemyCount=ProtPilotTargets and ProtPilotTargets.Update(targetMode) or (settings.aoe and 4 or 1)
     if ProtPilotTargets then settings.aoe=enemyCount>=2 end
     if survival then survival.Log('targets',tostring(enemyCount)..' | '..(ProtPilotTargets and ProtPilotTargets.source or 'manual')) end
     unlocked=not settings.locked
@@ -1053,18 +1062,18 @@ local function update()
     for _,slot in ipairs(slots) do slot.label:SetShown(settings.showNames) end
     emergencyLabel:SetShown(settings.showNames)
     dispelHeading:SetShown(settings.dispelcue and (spells.purify~=nil or spells.cleanse~=nil))
-    local combat=InCombatLockdown()
+    idle=not (combat or target or preview or unlocked or settings.demo)
+    catalog.ExpireEffects()
     if survival then
         survival.ProbeAuraAccess()
         survival.Stationary()
         if not combat then survival.CreateDispelCue(frame,spells.cleanse or spells.purify,spells.cleanse~=nil) end
     end
-    if not combat then
+    if not combat and (not idle or GetTime()>=nextAuraSnapshot) then
+        nextAuraSnapshot=GetTime()+1
         for _,spell in pairs(spells) do aura(spell,"player") end
     end
-    if class=="PALADIN" then catalog.ObserveHolyTarget() end
-    local target=read(UnitCanAttack,"player","target")==true
-        and read(UnitIsDeadOrGhost,"target")~=true
+    if class=="PALADIN" and target then catalog.ObserveHolyTarget() end
     if read(UnitIsDeadOrGhost,"player")==true then frame:Hide(); return end
     local control=settings.controlHints and target and catalog.ControlHint(class,bookEntries,controlReady)
     controlHint:SetText(control or "")
@@ -1165,12 +1174,15 @@ local function recordCast(id,guid)
     end
 end
 local driver=CreateFrame("Frame")
-for _,event in ipairs({"PLAYER_ENTERING_WORLD","ZONE_CHANGED_NEW_AREA","SPELLS_CHANGED","PLAYER_REGEN_ENABLED",
+for _,event in ipairs({"PLAYER_ENTERING_WORLD","ZONE_CHANGED_NEW_AREA","SPELLS_CHANGED","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED",
     "TRAIT_CONFIG_UPDATED","PLAYER_TALENT_UPDATE","NAME_PLATE_UNIT_ADDED","NAME_PLATE_UNIT_REMOVED","PLAYER_STARTED_MOVING","PLAYER_STOPPED_MOVING","LOSS_OF_CONTROL_ADDED","LOSS_OF_CONTROL_UPDATE","BAG_UPDATE_DELAYED","CHAT_MSG_MONSTER_EMOTE","PLAYER_TARGET_CHANGED","UNIT_SPELLCAST_START","UNIT_SPELLCAST_STOP","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_INTERRUPTED","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_SUCCEEDED","UPDATE_SHAPESHIFT_FORM","UNIT_AURA"}) do
     pcall(driver.RegisterEvent,driver,event)
 end
 for event in pairs(bindingEvents) do pcall(driver.RegisterEvent,driver,event) end
 driver:SetScript("OnEvent",function(_,event,unit,castArg,id,sentID,...)
+    unit=plain(unit)
+    if event=="UNIT_AURA" and unit~="player" and unit~="target" then return end
+    if idle and (event=="NAME_PLATE_UNIT_ADDED" or event=="NAME_PLATE_UNIT_REMOVED") then return end
     if not settings then init() end
     if event=="PLAYER_ENTERING_WORLD" or event=="ZONE_CHANGED_NEW_AREA" then
         catalog.RefreshExorcismDungeon()
@@ -1232,7 +1244,7 @@ driver:SetScript("OnEvent",function(_,event,unit,castArg,id,sentID,...)
 end)
 driver:SetScript("OnUpdate",function(_,delta)
     elapsed=elapsed+delta
-    if elapsed>=.1 then elapsed=0; update() end
+    if elapsed>=(idle and 1 or .1) then elapsed=0; update() end
 end)
 SLASH_PROTPILOTOFFENSE1="/rpilot"
 SLASH_PROTPILOTOFFENSE2="/ppoff"
@@ -1377,7 +1389,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
         say("Movement="..tostring(survival.movementStatus).." | Dispel cue="..tostring(survival.dispelStatus))
         say("Survival: health="..tostring(survival and survival.healthStatus).." control="..tostring(survival and survival.controlStatus))
         say("Potions="..tostring(settings.potions).." breaks="..tostring(settings.breaks).." selfheal="..tostring(settings.selfheal))
-        say("0.9.1 | "..(class or "unknown").." | "..lastReason)
+        say("0.9.2 | "..(class or "unknown").." | "..lastReason)
         say("Seal="..settings.seal.." | health="..tostring(settings.health).." | DBM="..tostring(DBM~=nil)
             .." | demo="..tostring(settings.demo))
         for family,spell in pairs(spells) do

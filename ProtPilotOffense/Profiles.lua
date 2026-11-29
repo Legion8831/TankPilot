@@ -447,6 +447,15 @@ local effectDurations={[772]=21,[6673]=120,[1160]=30,[7386]=30,[1978]=15,[1130]=
 local selfEffects={[6673]=true,[5171]=true,[20154]=true,[20375]=true,[1311649]=true,
  [15473]=true,[768]=true,[24858]=true,[11426]=true}
 local recentEffects,pendingEffects={},{}
+local nextEffectCleanup=0
+function P.ExpireEffects()
+    local now=GetTime()
+    if now<nextEffectCleanup then return end
+    nextEffectCleanup=now+30
+    for key,expiry in pairs(recentEffects) do
+        if expiry<=now then recentEffects[key]=nil end
+    end
+end
 function P.EffectSent(id,destination,guid)
     id=P.Base(id)
     if not effectDurations[id] or selfEffects[id] then return end

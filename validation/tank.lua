@@ -1039,3 +1039,23 @@ do
         assert(textures[1].texture==20271,'Judgement recognizes manually chosen Light or Wisdom')
     end
 end
+
+do
+    fresh('PALADIN',{20154,679})
+    local attack,exists=UnitCanAttack,UnitExists
+    local nameplateReads=0
+    UnitExists=function(unit)
+        if unit:match('^nameplate') then nameplateReads=nameplateReads+1 end
+        return exists(unit)
+    end
+    combat=false
+    UnitCanAttack=function() return false end
+    cmd('auto')
+    for _=1,50 do tick() end
+    assert(nameplateReads==0,'idle automatic mode skips all nameplate scans')
+    combat=true
+    UnitCanAttack=attack
+    event('PLAYER_REGEN_DISABLED')
+    assert(nameplateReads>0,'combat event resumes nameplate scans immediately')
+    UnitExists=exists
+end
