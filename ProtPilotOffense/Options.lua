@@ -29,11 +29,14 @@ function O.Open(api)
             b:SetSize(w,26);b:SetPoint('TOPLEFT',x,y);b:SetText(label)
             b:SetScript('OnClick',function() fn();refresh() end);return b
         end
-        local function check(parent,label,key,x,y)
+        local function check(parent,label,key,x,y,available)
             local b=CreateFrame('CheckButton',nil,parent,'UICheckButtonTemplate')
             b:SetSize(24,24);b:SetPoint('TOPLEFT',x,y);text(parent,label,x+30,y-5,430)
             b:SetScript('OnClick',function(self) api.set(key,self:GetChecked()==true);refresh() end)
-            refreshers[#refreshers+1]=function() b:SetChecked(api.get(key)) end
+            refreshers[#refreshers+1]=function()
+                b:SetChecked(api.get(key))
+                if available then b:SetEnabled(available()) end
+            end
         end
         local function cycle(parent,label,key,choices,x,y)
             text(parent,label,x,y,180)
@@ -82,8 +85,9 @@ function O.Open(api)
         check(p,'Show action names','showNames',0,-180)
         check(p,'Show recommendation explanation','showReason',0,-214)
         check(p,'Show class and combat mode','showTitle',0,-248)
-        button(p,'Reset position and size',0,-300,225,function() api.resetDisplay() end)
-        button(p,'Copy diagnostic report',245,-300,225,function() api.report() end)
+        check(p,'Show creature-specific control options in dungeons','controlHints',0,-277)
+        button(p,'Reset position and size',0,-313,225,function() api.resetDisplay() end)
+        button(p,'Copy diagnostic report',245,-313,225,function() api.report() end)
         text(p,'NOW is the next action. NEXT and THEN are conditional forecasts.\nDISPEL is a separate cue and is not part of that forecast.',0,-350)
         p=pages[2]
         check(p,'Health-based survival recommendations','health',0,0)
@@ -103,8 +107,10 @@ function O.Open(api)
         cycle(p,'Paladin aura','aura',{{'auto','Automatic'},{'devotion','Devotion'},{'retribution','Retribution'},{'manual','Choose manually'}},0,-160)
         cycle(p,'Paladin blessing','blessing',{{'auto','Automatic'},{'kings','Kings'},{'might','Might'},{'manual','Choose manually'}},0,-200)
         check(p,'Recommend bleeds where allowed','rend',0,-236)
-        text(p,'Automatic mode counts engaged hostile nameplates. Enable enemy\nnameplates (V). Hidden or restricted data can limit the count.\nClass profile is saved per character; talent changes refresh out of combat.',0,-280)
-        text(p,'All actions remain manual. For a bleed-immune creature:\n/rpilot bleed immune   (undo: /rpilot bleed clear)',0,-352)
+        check(p,'Suggest Exorcism on unidentified enemies in this dungeon','exorcismDungeon',0,-266,api.exorcismDungeonAvailable)
+        text(p,'On by default in dungeons. Exorcism? means the enemy type is unknown.',30,-292,470)
+        text(p,'Automatic mode counts engaged hostile nameplates. Enable enemy\nnameplates (V). Hidden or restricted data can limit the count.\nClass profile is saved per character; talent changes refresh out of combat.',0,-318)
+        text(p,'All actions remain manual. For a bleed-immune creature:\n/rpilot bleed immune   (undo: /rpilot bleed clear)',0,-376)
         text(window,'Changes save immediately. Close with X or Escape.',24,-520)
         window:SetScript('OnShow',refresh)
         for i,p in ipairs(pages) do if i==1 then p:Show() else p:Hide() end end

@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Forever priority adapter. Data derived from JustAC/MythicSim; see THIRD_PARTY.md.
+local D=ProtPilotCatalog
+if not (D and D.trees and D.chains and D.classSpells) then return end
 ProtPilotProfiles={}
 local P=ProtPilotProfiles
-local D=ProtPilotCatalog
 local function plain(v)
     if issecretvalue and issecretvalue(v) then return nil end
     if type(v)=='table' and issecrettable and issecrettable(v) then return nil end
@@ -13,15 +14,55 @@ local function read(fn,...)
     local ok,a,b,c,d,e=pcall(fn,...)
     if ok then return plain(a),plain(b),plain(c),plain(d),plain(e) end
 end
-local function logDiag(key,value)
-    if ProtPilotSurvival and type(ProtPilotSurvival.Log)=='function' then pcall(ProtPilotSurvival.Log,key,value) end
-end
+local selectedEffects={}
+local selectionSerial=0
+local selectedType
 local holyCreature, confirmedExorcism, pendingCast
 local macroExpires, sentExpires, sentGUID
 local rejectInferenceUntil
 local nextTooltipCheck=0
 local tooltipStatus
 local targetSource
+local dungeonKey,dungeonLabel,targetName
+local inPartyDungeon=false
+local dungeonHint='dungeon preference (creature type unknown)'
+function P.RefreshExorcismDungeon()
+    local key,label
+    inPartyDungeon=false
+    if type(GetInstanceInfo)=='function' then
+        local ok,name,kind,_,_,_,_,_,id=pcall(GetInstanceInfo)
+        if ok and plain(kind)=='party' then
+            inPartyDungeon=true
+            id,name=plain(id),plain(name)
+            if type(name)=='string' and name~='' and name~=UNKNOWN and name~=UNKNOWNOBJECT then label=name end
+            if type(id)=='number' and id>0 then key=id
+            elseif label then key='name:'..label end
+        end
+    end
+    if dungeonKey~=key then P.ClearTarget() end
+    dungeonKey,dungeonLabel=key,label
+end
+function P.ExorcismDungeonSetting()
+    local saved=ProtPilotOffenseDB and ProtPilotOffenseDB.exorcismDungeons
+    return inPartyDungeon and (type(saved)~='table' or saved[dungeonKey]~=false), dungeonKey~=nil
+end
+function P.SetExorcismDungeon(enabled)
+    P.RefreshExorcismDungeon()
+    if not dungeonKey then return 'Enter a dungeon to set its Exorcism preference.' end
+    local db=ProtPilotOffenseDB
+    if type(db.exorcismDungeons)~='table' then db.exorcismDungeons={} end
+    db.exorcismDungeons[dungeonKey]=enabled
+    local where=dungeonLabel or 'this dungeon'
+    if enabled then return 'Exorcism? enabled for unidentified enemies in '..where..'.' end
+    return 'Exorcism? disabled for unidentified enemies in '..where..'.'
+end
+local function dungeonTargetName()
+    if dungeonKey and not targetName then
+        local name=read(UnitName,'target')
+        if type(name)=='string' and name~='' and name~=UNKNOWNOBJECT and name~=UNKNOWN then targetName=name end
+    end
+    return targetName
+end
 local function unlimitedExorcism()
     local learned=read(IsPlayerSpell,415076)
     if learned==nil then learned=read(C_SpellBook and C_SpellBook.IsSpellInSpellBook,415076) end
@@ -33,16 +74,47 @@ local function npcID()
     local guid=read(UnitGUID,'target')
     return type(guid)=='string' and guid:match('^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-') or nil
 end
+-- Keep a name local to its dungeon. When both IDs are readable they must agree.
+local function saveExorcismIdentity(id,allow)
+    if id then
+        ProtPilotExorcismNPCs=ProtPilotExorcismNPCs or {}
+        ProtPilotExorcismNPCs[id]=allow or nil
+    end
+    local name=dungeonTargetName()
+    if not name or read(UnitIsPlayer,'target')==true then return end
+    local db=ProtPilotOffenseDB
+    if type(db.exorcismNames)~='table' then
+        if not allow then return end
+        db.exorcismNames={}
+    end
+    local names=db.exorcismNames[dungeonKey]
+    if type(names)~='table' then
+        if not allow then return end
+        names={}
+        db.exorcismNames[dungeonKey]=names
+    end
+    names[name]=allow and (id or names[name] or true) or nil
+end
+local function knownExorcismTarget()
+    if confirmedExorcism then return 'confirmed target' end
+    local id=npcID()
+    if id and ProtPilotExorcismNPCs and ProtPilotExorcismNPCs[id] then return 'confirmed NPC' end
+    local byDungeon=ProtPilotOffenseDB and ProtPilotOffenseDB.exorcismNames
+    local names=type(byDungeon)=='table' and byDungeon[dungeonKey]
+    if type(names)=='table' and read(UnitIsPlayer,'target')~=true then
+        local saved=names[dungeonTargetName()]
+        if saved and (id==nil or saved==true or saved==id) then return 'learned name in this dungeon' end
+    end
+end
 function P.MarkExorcism(allow)
     if read(UnitCanAttack,'player','target')~=true then return 'Select an attackable target.' end
     confirmedExorcism=allow or nil
     local id=npcID()
-    if id then
-        ProtPilotExorcismNPCs=ProtPilotExorcismNPCs or {}
-        ProtPilotExorcismNPCs[id]=confirmedExorcism
-    end
+    saveExorcismIdentity(id,allow)
     if not allow then return 'Cleared Exorcism confirmation.' end
-    return id and 'Exorcism confirmed for this NPC type.' or 'Exorcism confirmed until you change targets.'
+    if id then return 'Exorcism confirmed for this NPC type.' end
+    if dungeonTargetName() then return 'Exorcism confirmed for this name in this dungeon.' end
+    return 'Exorcism confirmed until you change targets.'
 end
 -- Paired with /cast [@target,harm,nodead] Exorcism on the same button.
 function P.ArmTargetExorcism()
@@ -50,7 +122,7 @@ function P.ArmTargetExorcism()
     rejectInferenceUntil=nil
     if read(UnitCanAttack,'player','target')==true then
         macroExpires=GetTime()+1
-        logDiag('Exorcism learning','target macro armed')
+        ProtPilotSurvival.Log('Exorcism learning','target macro armed')
     end
 end
 function P.CancelTargetExorcism()
@@ -58,63 +130,98 @@ function P.CancelTargetExorcism()
 end
 function P.ExorcismSent(destination,castGUID)
     pendingCast=nil
-    local name=read(UnitName,'target')
+    local name=dungeonTargetName() or read(UnitName,'target')
     destination=plain(destination)
+    local matches=type(name)=='string' and name~='' and destination==name
     rejectInferenceUntil=nil
     if name and destination and destination~='' and destination~=name then
         macroExpires=nil
         rejectInferenceUntil=GetTime()+8
     end
     sentExpires,sentGUID=nil,nil
-    if macroExpires and GetTime()<=macroExpires then
+    if matches or (macroExpires and GetTime()<=macroExpires) then
         sentExpires,sentGUID=GetTime()+8,plain(castGUID)
     end
     macroExpires=nil
-    if type(name)=='string' and name~='' and destination==name and type(plain(castGUID))=='string' then
+    if matches and type(plain(castGUID))=='string' then
         pendingCast=castGUID
     end
 end
 function P.ExorcismSucceeded(castGUID)
-    local pairedMacro=macroExpires and GetTime()<=macroExpires
+    local pairedTarget=macroExpires and GetTime()<=macroExpires
     local guid=plain(castGUID)
-    if sentExpires and GetTime()<=sentExpires and (not sentGUID or not guid or sentGUID==guid) then pairedMacro=true end
+    if sentExpires and GetTime()<=sentExpires and (not sentGUID or not guid or sentGUID==guid) then pairedTarget=true end
     local matchedCast=pendingCast and plain(castGUID)==pendingCast
     P.CancelTargetExorcism()
-    if pairedMacro or matchedCast then
+    if pairedTarget or matchedCast then
         local unrestricted=unlimitedExorcism()
         if unrestricted==false then
-            logDiag('Exorcism learning',P.MarkExorcism(true))
+            ProtPilotSurvival.Log('Exorcism learning',P.MarkExorcism(true))
         elseif unrestricted==nil then
             confirmedExorcism=true
-            logDiag('Exorcism learning','confirmed for current target')
+            ProtPilotSurvival.Log('Exorcism learning','confirmed for current target')
         else
-            logDiag('Exorcism learning','target restriction unknown or unrestricted')
+            ProtPilotSurvival.Log('Exorcism learning','target restriction unknown or unrestricted')
         end
     elseif (not rejectInferenceUntil or GetTime()>rejectInferenceUntil)
         and read(UnitCanAttack,'player','target')==true and read(UnitIsDeadOrGhost,'target')~=true then
         -- Destination can be hidden even for a successful @target cast. Keep
         -- this inference on the selection only, never in the saved NPC table.
         confirmedExorcism=true
-        logDiag('Exorcism learning','successful cast counted for selected target')
+        ProtPilotSurvival.Log('Exorcism learning','successful cast counted for selected target')
     else
-        logDiag('Exorcism learning','no stable attackable target for successful cast')
+        ProtPilotSurvival.Log('Exorcism learning','no stable attackable target for successful cast')
     end
 end
 function P.ClearTarget()
-    if confirmedExorcism then logDiag('Exorcism learning','current target confirmation cleared on target change or world entry') end
+    selectionSerial=selectionSerial+1
+    selectedEffects={}
+    selectedType=nil
+    if confirmedExorcism then ProtPilotSurvival.Log('Exorcism learning','current target confirmation cleared on target change or world entry') end
     rejectInferenceUntil=GetTime()+1
     if sentExpires or pendingCast or macroExpires then rejectInferenceUntil=GetTime()+8 end
     P.CancelTargetExorcism()
     holyCreature,confirmedExorcism=nil,nil
+    targetName=nil
     nextTooltipCheck,targetSource,tooltipStatus=0,nil,nil
 end
 -- Only read ordinary tooltip values. Creature names and flavor text can
 -- contain "Undead" too, so only accept a type line or a level/type label.
-local function tooltipHolyTarget()
-    if not C_TooltipInfo or read(UnitIsPlayer,'target')==true then return false end
+-- Creature restrictions apply to utility even when the damage rotation is busy.
+local controlSpells={
+    PRIEST={{9484,9485,10955,types={[6]=true}}},
+    WARLOCK={{710,18647,types={[3]=true,[4]=true}},{1098,11725,11726,types={[3]=true}}},
+    DRUID={{2637,18657,18658,types={[1]=true,[2]=true}}},
+    HUNTER={{1513,14326,14327,types={[1]=true}}},
+    MAGE={{118,12824,12825,12826,types={[1]=true,[7]=true,[8]=true}}},
+    ROGUE={{6770,2070,11297,types={[7]=true}}},
+    PALADIN={{2878,5627,10326,types={[6]=true}}}
+}
+local tooltipTypes
+local function classifyTooltip(text,separate,levelLine)
+    if not separate and not levelLine then return end
+    if not tooltipTypes then
+        tooltipTypes={}
+        for id,english in ipairs({'Beast','Dragonkin','Demon','Elemental','Giant','Undead','Humanoid',
+            'Critter','Mechanical','Not specified','Totem','Non-combat Pet','Gas Cloud','Wild Pet','Aberration'}) do
+            tooltipTypes[english]=id
+            local info=read(C_CreatureInfo and C_CreatureInfo.GetCreatureTypeInfo,id)
+            local localized=info and plain(info.name)
+            if type(localized)=='string' and localized~='' then tooltipTypes[localized]=id end
+        end
+    end
+    if separate and tooltipTypes[text]~=nil then return tooltipTypes[text] end
+    if levelLine then
+        for label,id in pairs(tooltipTypes) do
+            if text:sub(-#label-1)==' '..label then return id end
+        end
+    end
+end
+local function tooltipCreatureType()
+    if not C_TooltipInfo or read(UnitIsPlayer,'target')==true then return end
     local data=read(C_TooltipInfo.GetUnit,'target')
     local lines=data and plain(data.lines)
-    if type(lines)~='table' then return false end
+    if type(lines)~='table' then return end
     tooltipStatus='no matching readable type line'
     local previousWasLevel=false
     local types=Enum and Enum.TooltipDataLineType or {}
@@ -126,18 +233,57 @@ local function tooltipHolyTarget()
             text=text:gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):match('^%s*(.-)%s*$')
             local kind=plain(line.type)
             levelLine=(kind~=nil and kind==types.UnitLevel) or text:match('^Level%s+[%d?]+%f[%D]') or text:match('^Level%s+[%d?]+$')
-            for _,id in ipairs({3,6}) do
-                local info=read(C_CreatureInfo and C_CreatureInfo.GetCreatureTypeInfo,id)
-                local label=info and plain(info.name) or (id==3 and 'Demon' or 'Undead')
-                if type(label)=='string' and label~='' then
-                    if text==label and (previousWasLevel or (kind~=nil and kind==types.UnitType)) then return true end
-                    if levelLine and text:sub(-#label-1)==' '..label then return true end
-                end
-            end
+            local typeID=classifyTooltip(text,previousWasLevel or (kind~=nil and kind==types.UnitType),levelLine)
+            if typeID then return typeID end
         end
         previousWasLevel=levelLine
     end
-    return false
+end
+local function observeCreatureType()
+    local name,id=read(UnitCreatureType,'target')
+    if type(id)=='number' and id>0 then
+        selectedType,targetSource=id,'creature type'
+    elseif type(name)=='string' and name~='' then
+        selectedType,targetSource=classifyTooltip(name,true,false),'creature type'
+    elseif not selectedType and GetTime()>=nextTooltipCheck then
+        nextTooltipCheck=GetTime()+1
+        tooltipStatus='unit tooltip unavailable'
+        local observed=read(tooltipCreatureType)
+        if observed then selectedType,targetSource=observed,'unit tooltip' end
+    end
+    if inPartyDungeon then
+        local key=npcID()
+        local db=ProtPilotOffenseDB
+        if key and db then
+            if selectedType then
+                if type(db.creatureTypes)~='table' then db.creatureTypes={} end
+                if db.creatureTypes[key]~=selectedType then db.creatureTypes[key]=selectedType end
+            elseif type(db.creatureTypes)=='table' and type(db.creatureTypes[key])=='number' then
+                return db.creatureTypes[key],'learned creature type'
+            end
+        end
+    end
+    return selectedType,targetSource
+end
+function P.ControlHint(class,book,ready)
+    if not inPartyDungeon or not controlSpells[class] or read(UnitCanAttack,'player','target')~=true
+        or read(UnitIsDeadOrGhost,'target')==true or read(UnitIsPlayer,'target')==true
+        or read(UnitClassification,'target')=='worldboss' then return end
+    local kind=observeCreatureType()
+    local hints={}
+    for _,rule in ipairs(controlSpells[class]) do
+        if (kind==nil or rule.types[kind])
+            and (rule[1]~=6770 or (read(IsStealthed)==true and read(UnitAffectingCombat,'target')==false)) then
+            for rank=#rule,1,-1 do
+                local spellID=rule[rank]
+                if book[spellID] then
+                    if ready(spellID) then hints[#hints+1]=book[spellID]..(kind and '' or '?') end
+                    break
+                end
+            end
+        end
+    end
+    if #hints>0 then return 'Control · '..table.concat(hints,', ') end
 end
 -- Snapshot only on request. Never format a secret value.
 function P.ExorcismEvidenceReport()
@@ -167,36 +313,32 @@ function P.ExorcismEvidenceReport()
     return table.concat(rows,'\n')
 end
 function P.ObserveHolyTarget()
-    local name,typeID=read(UnitCreatureType,'target')
-    if type(typeID)=='number' and typeID>0 then
-        holyCreature=typeID==3 or typeID==6
-    elseif type(name)=='string' and name~='' then
-        holyCreature=name=='Demon' or name=='Undead'
-        if not holyCreature then
-            for _,id in ipairs({3,6}) do
-                local info=read(C_CreatureInfo and C_CreatureInfo.GetCreatureTypeInfo,id)
-                if info and name==plain(info.name) then holyCreature=true;break end
-            end
-        end
-    end
-    if type(typeID)=='number' and typeID>0 or type(name)=='string' and name~='' then
-        targetSource='creature type'
-    elseif holyCreature==nil and GetTime()>=nextTooltipCheck then
-        nextTooltipCheck=GetTime()+1
-        tooltipStatus='unit tooltip unavailable'
-        if read(tooltipHolyTarget) then holyCreature,targetSource=true,'unit tooltip' end
-    end
-    return holyCreature
-end
-function P.HolyTargetSource()
-    return targetSource or (confirmedExorcism and 'confirmed target') or (ProtPilotExorcismNPCs and ProtPilotExorcismNPCs[npcID()] and 'confirmed NPC') or tooltipStatus or 'unknown'
+    local previousHoly,previousName=holyCreature,targetName
+    local mobName=dungeonTargetName()
+    local id,source=observeCreatureType()
+    if source=='learned creature type' then return id==3 or id==6,source end
+    if id then holyCreature=id==3 or id==6 end
+    if holyCreature==true and dungeonKey and (not previousHoly or previousName~=mobName)
+        and read(UnitCanAttack,'player','target')==true then saveExorcismIdentity(npcID(),true) end
+    return holyCreature,targetSource
 end
 function P.ValidHolyTarget(baseID)
-    if baseID==879 and unlimitedExorcism()==true then return true end
-    local observed=P.ObserveHolyTarget()
-    if observed~=nil then return observed end
-    if baseID~=879 then return false end
-    return confirmedExorcism==true or (ProtPilotExorcismNPCs and ProtPilotExorcismNPCs[npcID()]==true) or false
+    if baseID==879 and unlimitedExorcism()==true then return true,'unrestricted Exorcism' end
+    local observed,source=P.ObserveHolyTarget()
+    if observed~=nil then return observed,source end
+    if baseID==879 then
+        local source=knownExorcismTarget()
+        if source then return true,source end
+        if P.ExorcismDungeonSetting() and read(UnitCanAttack,'player','target')==true
+            and read(UnitIsDeadOrGhost,'target')~=true and read(UnitIsPlayer,'target')~=true then
+            return true,dungeonHint,true
+        end
+    end
+    return false,tooltipStatus or 'unknown'
+end
+function P.HolyTargetSource()
+    local _,source=P.ValidHolyTarget(879)
+    return source
 end
 local labels={beast_mastery='Beast Mastery',marksmanship='Marksmanship',survival='Survival',
     protection='Protection',arms='Arms',fury='Fury',retribution='Retribution',holy='Holy damage',
@@ -209,7 +351,7 @@ P.burst={[3045]=true,[19574]=true,[12042]=true,[11129]=true,[12043]=true,[13750]
     [10060]=true,[12292]=true,[1719]=true,[12328]=true,[20572]=true,[20554]=true,
     [1259821]=true,[1259813]=true,[1259823]=true,[18288]=true}
 local extras={HUNTER={19574,3045},MAGE={12042},ROGUE={13877,1943},SHAMAN={16166},
-    WARRIOR={12328},PALADIN={20375,879,2812,24275},PRIEST={10060}}
+    WARRIOR={12328},PALADIN={20375,20165,20166,879,2812,24275},PRIEST={10060}}
 -- Register these as ordinary learned spell families so the same rank,
 -- readiness and affordability checks apply to interrupts and attacks.
 P.interrupts={WARRIOR={6552,72},ROGUE={1766},MAGE={2139},SHAMAN={8042}}
@@ -279,7 +421,12 @@ function P.Extend(profiles)
         local function add(id)
             local chain=D.chains[id] or {id};local family=occupied[id]
             for _,rank in ipairs(chain) do family=family or occupied[rank] end
-            if not family then family='spell'..id;p.families[family]=chain end
+            if not family then
+                family='spell'..id
+                p.families[family]=chain
+            elseif #p.families[family]==1 and p.families[family][1]==chain[1] then
+                p.families[family]=chain
+            end
             for _,rank in ipairs(p.families[family]) do occupied[rank]=family end
         end
         for _,id in ipairs(D.classSpells[classKey]) do add(id) end
@@ -299,12 +446,27 @@ local effectDurations={[772]=21,[6673]=120,[1160]=30,[7386]=30,[1978]=15,[1130]=
  [24858]=3600,[11426]=60,[8075]=120,[8190]=60,[3599]=30}
 local selfEffects={[6673]=true,[5171]=true,[20154]=true,[20375]=true,[1311649]=true,
  [15473]=true,[768]=true,[24858]=true,[11426]=true}
-local recentEffects={}
-function P.RecordCast(id)
+local recentEffects,pendingEffects={},{}
+function P.EffectSent(id,destination,guid)
+    id=P.Base(id)
+    if not effectDurations[id] or selfEffects[id] then return end
+    local name=read(UnitName,'target')
+    destination=plain(destination)
+    local other=type(name)=='string' and type(destination)=='string' and destination~='' and destination~=name
+    pendingEffects[id]={serial=selectionSerial,other=other,guid=plain(guid),time=GetTime()}
+end
+function P.RecordCast(id,guid)
     id=P.Base(id)
     if not effectDurations[id] then return end
+    local sent=pendingEffects[id]
+    pendingEffects[id]=nil
+    guid=plain(guid)
+    if sent and GetTime()-sent.time<15 and (not guid or not sent.guid or sent.guid==guid)
+        and (sent.other or sent.serial~=selectionSerial) then return false end
     local unit=selfEffects[id] and 'player' or read(UnitGUID,'target')
-    if type(unit)=='string' then recentEffects[unit..':'..id]=GetTime()+effectDurations[id] end
+    local expiry=GetTime()+effectDurations[id]
+    if not selfEffects[id] then selectedEffects[id]=expiry end
+    if type(unit)=='string' then recentEffects[unit..':'..id]=expiry end
 end
 local generators={[1752]=1,[53]=1,[399956]=2,[16511]=1,[703]=1,[8676]=1,[1833]=2,
  [1082]=1,[5221]=1,[1822]=1,[6785]=1,[14183]=2}
@@ -322,10 +484,10 @@ local function resolve(ctx,id)
     for i=#chain,1,-1 do if ctx.byID[chain[i]] then return ctx.byID[chain[i]] end end
 end
 local gate
-local function gates(list,ctx,m,any)
+local function gates(list,ctx,m,any,fallbackID)
     local unknown=false
     for _,g in ipairs(list or {}) do
-        local v=gate(g,ctx,m)
+        local v=gate(g,ctx,m,fallbackID)
         if any and v==true then return true end
         if not any and v==false then return false end
         if v==nil then unknown=true end
@@ -348,13 +510,14 @@ local function auraState(ctx,id,unit,m)
     if present==nil then
         local guid=unit=='player' and 'player' or read(UnitGUID,'target')
         local expiry=type(guid)=='string' and recentEffects[guid..':'..id]
+        if unit=='target' and not expiry then expiry=selectedEffects[id] end
         if expiry and expiry>GetTime()+m.time then return true,expiry-GetTime()-m.time,nil end
     end
     return present,remaining,stacks
 end
-function gate(g,ctx,m)
+function gate(g,ctx,m,fallbackID)
     local t=g.t
-    if t=='all' or t=='any' then return gates(g.g,ctx,m,t=='any') end
+    if t=='all' or t=='any' then return gates(g.g,ctx,m,t=='any',fallbackID) end
     if t=='targets' then return compare(ctx.targets,g.op,g.n) end
     if t=='known' then
         local v=resolve(ctx,g.id)~=nil
@@ -375,6 +538,8 @@ function gate(g,ctx,m)
         local present,remaining,stacks=auraState(ctx,g.id,unit,m)
         if t=='stack' then return compare(stacks,g.op,g.n) end
         if g.op then return compare(remaining,g.op,g.n) end
+        if present==nil and unit=='target' and fallbackID==g.id and effectDurations[g.id]
+            and (t=='dot' or (t=='debuff' and g.neg and g.refresh)) then return true end
         if t=='dot' or g.refresh then
             if remaining then return remaining<=1 end
             return invert(present,true)
@@ -398,13 +563,17 @@ function gate(g,ctx,m)
     if t=='execute' or t=='health' then
         local unit=t=='execute' and 'target' or 'player'
         local hp,max=read(UnitHealth,unit),read(UnitHealthMax,unit)
-        if type(hp)~='number' or type(max)~='number' or max<=0 then return nil end
+        if type(hp)~='number' or type(max)~='number' or max<=0 then
+            if fallbackID==5308 and t=='execute' and m.time==0 and g.op=='<' and g.pct==20 then return true end
+            return nil
+        end
         return compare(hp/max*100,g.op,g.pct)
     end
     if t=='near' then
         -- A range-checked spell is stronger evidence than nameplate visibility.
         local id=ctx.class=='MAGE' and 120 or ctx.class=='WARLOCK' and 1949
-        return id and read(C_Spell.IsSpellInRange,id,'target') or nil
+        if id then return read(C_Spell and C_Spell.IsSpellInRange,id,'target') end
+        return nil
     end
     -- Unsupported timing, unconfirmed proc, or starvation conditions stay unknown.
     return nil
@@ -512,14 +681,16 @@ local function candidate(ctx,m,e)
     end
     if finishers[id] and (type(m.combo)~='number' or m.combo<1) then return end
     if (id==78 or id==845) and (m.swingQueued or type(m.power)~='number' or m.power<ctx.settings.reserve+15) then return end
-    if gates(e.gates,ctx,m,false)~=true then return end
+    local allowed=gates(e.gates,ctx,m,false)
+    local inferred=allowed==nil and inPartyDungeon and gates(e.gates,ctx,m,false,id)==true
+    if allowed~=true and not inferred then return end
     if m.time>0 and e.delegated and not fillers[id] then return end
     if not ctx.usable(spell,m,P.burst[id] or selfEffects[id]) then return end
     local info=read(C_Spell.GetSpellInfo,spell.id)
     local castMS=info and plain(info.castTime)
     if type(castMS)=='number' and castMS>0 and ctx.stationary()==false then return end
-    return {spell=spell,family=spell.family,baseID=id,catalogEntry=e,
-        reason=P.burst[id] and 'Offensive cooldown' or 'Damage priority: '..spell.name}
+    return {spell=spell,family=spell.family,baseID=id,catalogEntry=e,uncertainTarget=inferred,
+        reason=inferred and (id==5308 and 'Execute usable with hidden target health' or 'Estimated debuff upkeep') or P.burst[id] and 'Offensive cooldown' or 'Damage priority: '..spell.name}
 end
 function P.Choose(ctx,m)
     m.combo=m.combo or read(GetComboPoints,'player','target') or read(UnitPower,'player',4)

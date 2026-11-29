@@ -6,10 +6,11 @@ local T=ProtPilotTargets
 local function read(fn,...)
     if type(fn)~='function' then return nil end
     local ok,v=pcall(fn,...)
-    if not ok or (issecretvalue and issecretvalue(v)) or (type(v)=='table' and issecrettable and issecrettable(v)) then return nil end
+    if not ok or issecretvalue and issecretvalue(v) then return nil end
     return v
 end
 function T.Update(mode)
+    if mode=='single' or mode=='aoe' then T.at=nil end
     if mode=='single' then T.count=1;T.source='manual single';return 1 end
     if mode=='aoe' then T.count=4;T.source='manual AoE';return 4 end
     local now=GetTime()

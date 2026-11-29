@@ -1,12 +1,16 @@
--- Rotation Pilot 0.8.9. All recommendations require a manual player action.
+-- Rotation Pilot 0.9.1. All recommendations require a manual player action.
 local spells, class, profile = {}, nil, nil
-local needsScan, elapsed, dirty = true, 0, false
+local needsScan, elapsed = true, 0
 local casts, effects, observedCooldowns = {}, {}, {}
 local playerAuraCache = {}
 local survival=ProtPilotSurvival
 local lastReason = "Waiting for player data"
 local settings
 local catalog=ProtPilotProfiles
+if not (catalog and catalog.Extend and catalog.ValidHolyTarget and ProtPilotCatalog and ProtPilotCatalog.trees) then
+    print("Rotation Pilot could not load its profile catalog. Reinstall the complete ProtPilotOffense folder and reload.")
+    return
+end
 local profileKey,isTank,enemyCount="protection",true,1
 local byID={}
 local bookEntries={}
@@ -52,7 +56,7 @@ profiles.SHAMAN.families.healingWave={331,332,547,913,939,959,8005,10395,10396}
 profiles.PRIEST.families.flashHeal={2061,9472,9473,9474,10915,10916,10917}
 profiles.PRIEST.families.lesserHeal={2050,2052,2053}
 profiles.DRUID.families.healingTouch={5185,5186,5187,5188,5189,6778,8903,9758,9888,9889}
-if catalog then catalog.Extend(profiles) end
+catalog.Extend(profiles)
 local function plain(v)
     if issecretvalue and issecretvalue(v) then return nil end
     if type(v)=="table" and issecrettable and issecrettable(v) then return nil end
@@ -68,13 +72,6 @@ local function number(v)
     if type(v)=="number" and v==v then return v end
 end
 local function say(msg) print("Rotation Pilot: "..msg) end
-local function logDiag(key,value)
-    if survival and type(survival.Log)=='function' then pcall(survival.Log,key,value) end
-end
-local function baseSpellID(id)
-    if catalog and type(catalog.Base)=='function' then return catalog.Base(id) end
-    return id
-end
 local function init()
     if type(ProtPilotOffenseDB)~="table" then ProtPilotOffenseDB={} end
     settings=ProtPilotOffenseDB
@@ -83,7 +80,7 @@ local function init()
         settings.sealPolicyVersion=1
     end
     local defaults={targetMode="auto", cooldowns=true, aoe=false, seal="auto", aura="auto", blessing="auto",
-        locked=true, scale=1, showNames=true, showReason=true, showTitle=true, health=true, dispelcue=true, potions=true, breaks=true, selfheal=true, visibility="auto", boss=true, reserve=30, mana=20, demo=false, rend=true}
+        locked=true, scale=1, showNames=true, showReason=true, showTitle=true, controlHints=true, health=true, dispelcue=true, potions=true, breaks=true, selfheal=true, visibility="auto", boss=true, reserve=30, mana=20, demo=false, rend=true}
     for k,v in pairs(defaults) do if settings[k]==nil then settings[k]=v end end
     if type(settings.thresholds)~="table" then settings.thresholds={} end
     if type(settings.bossSpells)~="table" then settings.bossSpells={} end
@@ -182,17 +179,17 @@ local function readAura(spell, unit)
     if not spell or not C_UnitAuras then return nil end
     if InCombatLockdown() and
         read(C_Secrets and C_Secrets.ShouldSpellAuraBeSecret, spell.id)~=false then return nil end
-    local fn=unit=="player" and C_UnitAuras.GetPlayerAuraBySpellID
-        or C_UnitAuras.GetAuraDataBySpellName
+    local fn=C_UnitAuras.GetAuraDataBySpellName
+    if unit=="player" and type(C_UnitAuras.GetPlayerAuraBySpellID)=="function" then fn=C_UnitAuras.GetPlayerAuraBySpellID end
     if type(fn)~="function" then return nil end
     local ok, value
-    if unit=="player" then ok,value=pcall(fn,spell.id)
-    else ok,value=pcall(fn,spell.name,unit,"HARMFUL") end
+    if unit=="player" and fn==C_UnitAuras.GetPlayerAuraBySpellID then ok,value=pcall(fn,spell.id)
+    else ok,value=pcall(fn,unit,spell.name,unit=="player" and "HELPFUL" or "HARMFUL") end
     if not ok then return nil end
     if issecretvalue and issecretvalue(value) then return nil end
     if type(value)=="table" and issecrettable and issecrettable(value) then return nil end
-    if value==nil and unit=="player" and type(C_UnitAuras.GetAuraDataBySpellName)=="function" then
-        ok,value=pcall(C_UnitAuras.GetAuraDataBySpellName,spell.name,"player","HELPFUL")
+    if value==nil and unit=="player" and fn~=C_UnitAuras.GetAuraDataBySpellName and type(C_UnitAuras.GetAuraDataBySpellName)=="function" then
+        ok,value=pcall(C_UnitAuras.GetAuraDataBySpellName,"player",spell.name,"HELPFUL")
         if not ok then return nil end
         if issecretvalue and issecretvalue(value) then return nil end
         if type(value)=="table" and issecrettable and issecrettable(value) then return nil end
@@ -230,7 +227,7 @@ end
 local function effectKey(family, unit)
     if unit=="player" then return family end
     local guid=read(UnitGUID,"target")
-    return guid and family..":"..guid
+    return family..":"..(guid or "selected")
 end
 local function due(family, unit, duration, model)
     local spell=spells[family]
@@ -239,11 +236,12 @@ local function due(family, unit, duration, model)
     local simulated=key and model and model.effects[key]
     if model and model.seal and unit=="player" and family~=model.seal and (family=="fury" or family=="righteousness") then return true end
     if simulated then return simulated<=model.time+1 end
+    local at=GetTime()+(model and model.time or 0)
     local present, expiration=aura(spell,unit)
     if present==false then return true end
-    if present then return expiration and expiration>0 and expiration<=GetTime()+1 or false end
+    if present then return expiration and expiration>0 and expiration<=at+1 or false end
     local applied=key and effects[key]
-    return not applied or GetTime() >= applied+duration-1
+    return not applied or at>=applied+duration-1
 end
 local function active(family)
     local present=aura(spells[family],"player")
@@ -253,10 +251,15 @@ local function cost(spell)
     local list=read(C_Spell and C_Spell.GetSpellPowerCost,spell.id)
     if type(list)~="table" then return nil end
     local power=read(UnitPowerType,"player")
-    for _,entry in ipairs(list) do
-        if plain(entry.type)==power then return number(entry.cost) end
+    if power==nil then return nil end
+    local unknown=false
+    for _,raw in ipairs(list) do
+        local entry=plain(raw)
+        local kind=type(entry)=="table" and plain(entry.type) or nil
+        if kind==power then return number(entry.cost) end
+        if kind==nil then unknown=true end
     end
-    return 0
+    if not unknown then return 0 end
 end
 local baseCooldowns={taunt=10,growl=10,block=5,slam=6,revenge=5,thunder=6,
     holyStrike=10,holyShield=10,consecration=8,judgement=10,primalBite=6,faerie=6}
@@ -299,12 +302,15 @@ local function queued(spell)
     return spell and read((C_Spell and C_Spell.IsCurrentSpell) or IsCurrentSpell,spell.id)==true
 end
 local function creatureID()
+    local id=number(read(UnitCreatureID,"target"))
+    if id and id>0 then return tostring(id) end
     local guid=read(UnitGUID,"target")
     return type(guid)=="string" and guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
 end
+local selectedBleedImmune=false
 local function bleedAllowed()
     local id=creatureID()
-    return settings.rend and not (id and ProtPilotOffenseBleedImmune[id])
+    return settings.rend and not selectedBleedImmune and not (id and ProtPilotOffenseBleedImmune[id])
 end
 local function anotherTankHasTarget()
     return read(IsInGroup)==true and read(UnitIsUnit,"targettarget","player")==false
@@ -516,9 +522,8 @@ local function rotation(model)
         local seal=selectedSeal()
         local sealActive=seal and not due(seal,"player",30,model)
         if settings.seal=="manual" then
-            seal,sealActive=nil,false
             for _,id in ipairs({1311649,20154,20375,21082,20164,20165,20166}) do
-                local learned=catalog and catalog.Resolve and catalog.Resolve({byID=byID},id) or byID[id]
+                local learned=catalog.Resolve({byID=byID},id)
                 if learned and active(learned.family) then
                     seal=id==1311649 and "fury" or learned.family
                     sealActive=true
@@ -570,12 +575,7 @@ local function rotation(model)
         local offTank=read(UnitIsUnit,"targettarget","player")==false and (lostThreat==0 or lostThreat==1)
         if offTank and survival.Stationary()==true then
             result=choose("hammerWrath","Execute while off-tanking")
-            local validWrath=catalog and catalog.ValidHolyTarget and catalog.ValidHolyTarget(2812)
-            if validWrath==nil then
-                local kind=read(UnitCreatureType,"target")
-                validWrath=(kind=="Demon" or kind=="Undead")
-            end
-            if not result and settings.aoe and validWrath then
+            if not result and settings.aoe and catalog.ValidHolyTarget(2812) then
                 result=choose("holyWrath","Off-tank area damage")
             end
             if result then return result end
@@ -655,7 +655,7 @@ local function advance(model, action)
         not (action.interrupt and (action.baseID==1766 or action.baseID==2139 or action.baseID==6552)) then
         local info=read(C_Spell and C_Spell.GetSpellInfo,spell.id)
         local castTime=info and number(info.castTime)
-        model.time=model.time+math.max(1.5,(castTime or 0)/1000,channels[baseSpellID(spell.id)] or 0)
+        model.time=model.time+math.max(1.5,(castTime or 0)/1000,channels[catalog.Base(spell.id)] or 0)
     end
 end
 local function buildQueue(combat, firstAction, pullTarget)
@@ -690,6 +690,13 @@ local function buildQueue(combat, firstAction, pullTarget)
             end
         end
         if not action then break end
+        if action.family=="exorcism" or action.baseID==879 then
+            local _,_,uncertain=catalog.ValidHolyTarget(879)
+            if uncertain then
+                action.uncertainTarget=true
+                action.reason="Dungeon preference for an unidentified enemy"
+            end
+        end
         action.delay=model.time
         queue[i]=action
         advance(model,action)
@@ -710,7 +717,7 @@ local function dbmCallback(event,id,...)
         label,duration,kind,spellID=plain(label),number(duration),plain(kind),plain(spellID)
         timerStarts=timerStarts+1
         lastTimer=string.format("%s | spell %s | duration %s",type(label)=="string" and label or "unknown",tostring(spellID or "unknown"),tostring(duration or "unknown"))
-        logDiag("DBM timer",lastTimer)
+        survival.Log("DBM timer",lastTimer)
         local demo=settings.demo and type(label)=="string" and label:match("^%s*Tank Buster%s*$")
         local mapped=(type(spellID)=="number" or type(spellID)=="string") and settings.bossSpells[tonumber(spellID)]
         if duration and duration>0 and (demo or mapped) then
@@ -973,6 +980,9 @@ reason:SetWidth(280)
 reason:SetHeight(36)
 reason:SetJustifyH("LEFT")
 reason:SetJustifyV("TOP")
+local controlHint=frame:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
+controlHint:SetPoint("BOTTOMLEFT",title,"TOPLEFT",0,3)
+local function controlReady(id) return usable({id=id}) end
 local headers={}
 for i,slot in ipairs(slots) do
     local heading=slot.holder:CreateFontString(nil,"OVERLAY","GameFontNormalSmall")
@@ -984,79 +994,44 @@ dispelHeading:SetPoint("BOTTOMLEFT",frame,"TOPLEFT",290,7);dispelHeading:SetText
 local moveHint=frame:CreateFontString(nil,"OVERLAY","GameFontNormalSmall")
 moveHint:SetPoint("TOPLEFT",frame,"BOTTOMLEFT",0,-44)
 moveHint:SetText("Drag to move. Lock in /rpilot options.")
-local curveCache={}
-local function curves(threshold)
-    local linear=Enum and Enum.LuaCurveType and Enum.LuaCurveType.Linear
-    if not (C_CurveUtil and type(C_CurveUtil.CreateColorCurve)=='function' and linear) then error('C_CurveUtil unavailable') end
-    if curveCache[threshold] then return curveCache[threshold][1],curveCache[threshold][2] end
-    local function make(low,normal)
-        local curve=C_CurveUtil.CreateColorCurve()
-        curve:SetType(linear)
-        curve:AddPoint(0,CreateColor(1,1,1,low))
-        curve:AddPoint(math.max(0,threshold-.001),CreateColor(1,1,1,low))
-        curve:AddPoint(threshold,CreateColor(1,1,1,normal))
-        curve:AddPoint(1,CreateColor(1,1,1,normal))
-        return curve
-    end
-    local low,normal=make(1,0),make(0,1)
-    curveCache[threshold]={low,normal}
-    return low,normal
-end
--- Render disjoint health bands directly through client-owned color curves.
--- Sort by ascending threshold so lower-threshold actions are never skipped or overlapped.
+-- Visit actions in the same priority order as the readable-health path.
+-- A higher priority action owns its full interval, including overlaps.
 local bandCache={}
+local function healthCurve(lower,upper)
+    local key=lower.."/"..(upper or "normal")
+    if bandCache[key] then return bandCache[key] end
+    local curve=C_CurveUtil.CreateColorCurve()
+    curve:SetType(Enum.LuaCurveType.Step)
+    if lower>0 then curve:AddPoint(0,CreateColor(1,1,1,0)) end
+    curve:AddPoint(lower,CreateColor(1,1,1,1))
+    if upper then curve:AddPoint(upper,CreateColor(1,1,1,0)) end
+    bandCache[key]=curve
+    return curve
+end
 local function paintHealthBands()
-    local linear=Enum and Enum.LuaCurveType and Enum.LuaCurveType.Linear
-    if type(UnitHealthPercent)~='function' or not (C_CurveUtil and type(C_CurveUtil.CreateColorCurve)=='function' and linear) then
-        error('Health curve API unavailable')
-    end
-    local items={}
-    visitHealthActions(function(action,upper)
-        if action and type(upper)=='number' and upper>0 then
-            items[#items+1]={action=action,upper=upper,order=#items+1}
-        end
-    end)
-    table.sort(items,function(a,b)
-        if a.upper~=b.upper then return a.upper<b.upper end
-        return a.order<b.order
-    end)
+    if not (Enum and Enum.LuaCurveType and Enum.LuaCurveType.Step~=nil and C_CurveUtil and
+        C_CurveUtil.CreateColorCurve and CreateColor and UnitHealthPercent) then return false end
     local used,lower=0,0
-    for _,item in ipairs(items) do
-        local action,upper=item.action,item.upper
-        if upper>lower then
-            used=used+1
-            local slot=healthSlots[used] or makeHealthSlot()
-            healthSlots[used]=slot
-            local key=lower.."/"..upper
-            local curve=bandCache[key]
-            if not curve then
-                curve=C_CurveUtil.CreateColorCurve()
-                curve:SetType(linear)
-                if lower>0 then
-                    curve:AddPoint(0,CreateColor(1,1,1,0))
-                    curve:AddPoint(math.max(0,lower-.001),CreateColor(1,1,1,0))
-                end
-                curve:AddPoint(lower,CreateColor(1,1,1,1))
-                curve:AddPoint(math.max(lower,upper-.001),CreateColor(1,1,1,1))
-                curve:AddPoint(upper,CreateColor(1,1,1,0))
-                curve:AddPoint(1,CreateColor(1,1,1,0))
-                bandCache[key]=curve
-            end
-            local color=UnitHealthPercent("player",true,curve)
-            slot.key:SetText(bindingFor(action.spell))
-            slot.icon:SetTexture(action.spell.icon)
-            slot.label:SetText(action.spell.name..((action.family=="layHands" or action.selfHeal) and " (self)" or ""))
-            slot.label:SetShown(settings.showNames)
-            slot.holder:SetAlpha(select(4,color:GetRGBA()))
-            slot.holder:Show()
-            lower=upper
-        end
+    local function add(action,upper)
+        if not action or upper<=lower then return end
+        used=used+1
+        local slot=healthSlots[used] or makeHealthSlot()
+        healthSlots[used]=slot
+        local color=UnitHealthPercent("player",true,healthCurve(lower,upper))
+        slot.key:SetText(bindingFor(action.spell))
+        slot.icon:SetTexture(action.spell.icon)
+        slot.label:SetText(action.spell.name..((action.family=="layHands" or action.selfHeal) and " (self)" or ""))
+        slot.label:SetShown(settings.showNames)
+        slot.holder:SetAlpha(select(4,color:GetRGBA()))
+        slot.holder:Show()
+        lower=upper
     end
+    visitHealthActions(add)
     if used>0 then
-        local _,normal=curves(lower)
-        local color=UnitHealthPercent("player",true,normal)
+        local color=UnitHealthPercent("player",true,healthCurve(lower))
         slots[1].holder:SetAlpha(select(4,color:GetRGBA()))
     end
+    return true
 end
 local unlocked,preview=false,false
 local lastQueue={}
@@ -1067,7 +1042,7 @@ local function update()
     if not profile then frame:Hide(); return end
     enemyCount=ProtPilotTargets and ProtPilotTargets.Update(settings.targetMode) or (settings.aoe and 4 or 1)
     if ProtPilotTargets then settings.aoe=enemyCount>=2 end
-    if survival then logDiag('targets',tostring(enemyCount)..' | '..(ProtPilotTargets and ProtPilotTargets.source or 'manual')) end
+    if survival then survival.Log('targets',tostring(enemyCount)..' | '..(ProtPilotTargets and ProtPilotTargets.source or 'manual')) end
     unlocked=not settings.locked
     frame:EnableMouse(unlocked)
     local size=tonumber(settings.scale) or 1
@@ -1091,6 +1066,8 @@ local function update()
     local target=read(UnitCanAttack,"player","target")==true
         and read(UnitIsDeadOrGhost,"target")~=true
     if read(UnitIsDeadOrGhost,"player")==true then frame:Hide(); return end
+    local control=settings.controlHints and target and catalog.ControlHint(class,bookEntries,controlReady)
+    controlHint:SetText(control or "")
     local form=formNeeded()
     local plan=not form and incoming(combat)
     local urgent=survivalAction(combat)
@@ -1122,6 +1099,7 @@ local function update()
         slot.key:SetText(bindingFor(action and action.spell))
         slot.icon:SetTexture(action and action.spell.icon or 132337)
         local label=action and action.spell.name or (i==1 and "Wait" or "")
+        if action and action.uncertainTarget then label=label.."?" end
         if action and (action.selfHeal or action.family=="layHands" or action.family=="holyLight" or action.family=="flashLight") then label=label.." (self)" end
         if action and action.delay and action.delay>.05 then
             label=label..string.format("\n~%.1fs",action.delay)
@@ -1134,23 +1112,22 @@ local function update()
         local action=previewDefensive()
         if action then
             emergencyKey:SetText(bindingFor(action.spell))
-    emergencyIcon:SetTexture(action.spell.icon)
+            emergencyIcon:SetTexture(action.spell.icon)
             emergencyLabel:SetText(action.spell.name..(action.family=="layHands" and " (self)" or ""))
             emergency:SetAlpha(1); emergency:Show(); slots[1].holder:SetAlpha(0)
         end
-    elseif combat and not urgent and settings.health and survival and type(survival.Below)=='function' and survival.Below(.5)==nil then
-        local ok,err=pcall(paintHealthBands)
-        if not ok then
+    elseif combat and not urgent and settings.health and survival.Below(.5)==nil then
+        local ok,painted=pcall(paintHealthBands)
+        if not ok or not painted then
             for _,slot in ipairs(healthSlots) do slot.holder:Hide() end
             slots[1].holder:SetAlpha(1)
-            lastReason="Health display unavailable"
-            logDiag('health band error',plain(err) or 'curve error')
+            survival.healthStatus="visual fallback unavailable"
         end
     end
     if survival then
-        logDiag('health source',survival.healthStatus or 'not evaluated')
-        logDiag('movement source',survival.movementStatus or 'unknown')
-        logDiag('next action',queue[1] and queue[1].spell.name or 'Wait')
+        survival.Log('health source',survival.healthStatus or 'not evaluated')
+        survival.Log('movement source',survival.movementStatus or 'unknown')
+        survival.Log('next action',queue[1] and queue[1].spell.name or 'Wait')
     end
     title:SetText(profile.label..(settings.aoe and " · AoE" or " · Single").." ("..enemyCount..")".." · Now / Forecast")
     reason:SetText(lastReason)
@@ -1158,10 +1135,10 @@ local function update()
     if settings.visibility=="combat" and not combat and not unlocked and not preview then frame:Hide()
     elseif settings.visibility=="always" or combat and target or queue[1] or unlocked or preview or plan then frame:Show() else frame:Hide() end
 end
-local function recordCast(id)
+local function recordCast(id,guid)
     local now=GetTime()
     casts[id]=now
-    if catalog then catalog.RecordCast(id) end
+    local onTarget=catalog.RecordCast(id,guid)~=false
     playerAuraCache[id]=nil
     local appliedSeal=sealRanks[id]
     if appliedSeal then
@@ -1180,7 +1157,7 @@ local function recordCast(id)
                 if guid then judgedTargets[guid]=judgedUtility end
             end
             local targetEffect=family=="rend" or family=="demo" or family=="roar" or family=="faerie" or family=="lacerate"
-            local key=effectKey(family,targetEffect and "target" or "player")
+            local key=(not targetEffect or onTarget) and effectKey(family,targetEffect and "target" or "player")
             if key then effects[key]=now end
             local cd=cooldown(spell)
             if cd and cd>1.5 then observedCooldowns[id]=cd end
@@ -1188,13 +1165,17 @@ local function recordCast(id)
     end
 end
 local driver=CreateFrame("Frame")
-for _,event in ipairs({"PLAYER_ENTERING_WORLD","SPELLS_CHANGED","PLAYER_REGEN_ENABLED",
+for _,event in ipairs({"PLAYER_ENTERING_WORLD","ZONE_CHANGED_NEW_AREA","SPELLS_CHANGED","PLAYER_REGEN_ENABLED",
     "TRAIT_CONFIG_UPDATED","PLAYER_TALENT_UPDATE","NAME_PLATE_UNIT_ADDED","NAME_PLATE_UNIT_REMOVED","PLAYER_STARTED_MOVING","PLAYER_STOPPED_MOVING","LOSS_OF_CONTROL_ADDED","LOSS_OF_CONTROL_UPDATE","BAG_UPDATE_DELAYED","CHAT_MSG_MONSTER_EMOTE","PLAYER_TARGET_CHANGED","UNIT_SPELLCAST_START","UNIT_SPELLCAST_STOP","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_INTERRUPTED","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_SUCCEEDED","UPDATE_SHAPESHIFT_FORM","UNIT_AURA"}) do
     pcall(driver.RegisterEvent,driver,event)
 end
 for event in pairs(bindingEvents) do pcall(driver.RegisterEvent,driver,event) end
 driver:SetScript("OnEvent",function(_,event,unit,castArg,id,sentID,...)
     if not settings then init() end
+    if event=="PLAYER_ENTERING_WORLD" or event=="ZONE_CHANGED_NEW_AREA" then
+        catalog.RefreshExorcismDungeon()
+        if ProtPilotOptions.Refresh then ProtPilotOptions.Refresh() end
+    end
     if event=="PLAYER_ENTERING_WORLD" or (event=="UNIT_AURA" and plain(unit)=="player" and read(UnitIsDeadOrGhost,"player")==true) then
         lastSeal,sealCastAt,sealConfirmed=nil,nil,nil
         for family in pairs(sealFamilies) do effects[family]=nil end
@@ -1206,13 +1187,19 @@ driver:SetScript("OnEvent",function(_,event,unit,castArg,id,sentID,...)
             castingSpellID=number(id) or castID
             if not name and castingSpellID then name=read(C_Spell and C_Spell.GetSpellName,castingSpellID) end
             lastEnemyCast=(name or "unavailable").." | spell "..tostring(castingSpellID or "unavailable")
-            logDiag("Enemy cast",lastEnemyCast)
+            survival.Log("Enemy cast",lastEnemyCast)
         elseif event=="UNIT_SPELLCAST_STOP" or event=="UNIT_SPELLCAST_INTERRUPTED" or event=="UNIT_SPELLCAST_FAILED" then
             castingSpellID=nil
         end
     end
     if bindingEvents[event] then spellKeys=nil end
-    if event=="PLAYER_TARGET_CHANGED" or event=="PLAYER_ENTERING_WORLD" then catalog.ClearTarget();judgedUtility=nil;fleeingUntil=nil end
+    if event=="PLAYER_TARGET_CHANGED" or event=="PLAYER_ENTERING_WORLD" then
+        for _,family in ipairs({"rend","demo","roar","faerie","lacerate","sunder"}) do effects[family..":selected"]=nil end
+        selectedBleedImmune=false
+        catalog.ClearTarget()
+        judgedUtility=nil
+        fleeingUntil=nil
+    end
     if event=="PLAYER_REGEN_ENABLED" or event=="PLAYER_ENTERING_WORLD" then judgedTargets={};judgedUtility=nil;fleeingUntil=nil end
     if event=="CHAT_MSG_MONSTER_EMOTE" then
         local msg,sender=plain(unit),plain(castArg)
@@ -1223,6 +1210,9 @@ driver:SetScript("OnEvent",function(_,event,unit,castArg,id,sentID,...)
     end
     if survival then survival.MovementEvent(event) end
     if event=="PLAYER_ENTERING_WORLD" or event=="SPELLS_CHANGED" or event=="TRAIT_CONFIG_UPDATED" or event=="PLAYER_TALENT_UPDATE" or event=="UPDATE_SHAPESHIFT_FORM" then needsScan=true end
+    if event=="UNIT_SPELLCAST_SENT" and plain(unit)=="player" and number(sentID) then
+        catalog.EffectSent(number(sentID),castArg,id)
+    end
     if event=="UNIT_SPELLCAST_SENT" and plain(unit)=="player" and spells.exorcism and number(sentID)==spells.exorcism.id then
         catalog.ExorcismSent(castArg,id)
     end
@@ -1232,23 +1222,17 @@ driver:SetScript("OnEvent",function(_,event,unit,castArg,id,sentID,...)
     if event=="UNIT_SPELLCAST_SUCCEEDED" and plain(unit)=="player" then
         id=number(id)
         if spells.exorcism and id==spells.exorcism.id then catalog.ExorcismSucceeded(castArg) end
-        if id then recordCast(id); if survival then logDiag("cast",id) end end
+        if id then recordCast(id,castArg); if survival then survival.Log("cast",id) end end
     end
     if event=="PLAYER_ENTERING_WORLD" and type(settings.position)=="table" then
         frame:ClearAllPoints()
         frame:SetPoint(settings.position[1],UIParent,settings.position[2],settings.position[3],settings.position[4])
     end
-    if event=="UNIT_AURA" or event=="NAME_PLATE_UNIT_ADDED" or event=="NAME_PLATE_UNIT_REMOVED" then
-        dirty=true
-    else
-        dirty=false; elapsed=0; update()
-    end
+    update()
 end)
 driver:SetScript("OnUpdate",function(_,delta)
     elapsed=elapsed+delta
-    if (dirty and elapsed>=.05) or elapsed>=.1 then
-        dirty=false; elapsed=0; update()
-    end
+    if elapsed>=.1 then elapsed=0; update() end
 end)
 SLASH_PROTPILOTOFFENSE1="/rpilot"
 SLASH_PROTPILOTOFFENSE2="/ppoff"
@@ -1256,7 +1240,9 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
     if not settings then init() end
     local command=(message or ""):lower():match("^%s*(.-)%s*$")
     local key,value=command:match("^(%a+)%s+(%S+)$")
-    if command=="" or command=="options" then ProtPilotOptions.Open(ProtPilotSettingsAPI)
+    if command=="" or command=="options" then
+        catalog.RefreshExorcismDungeon()
+        ProtPilotOptions.Open(ProtPilotSettingsAPI)
     elseif key=="scale" and tonumber(value) then settings.scale=math.max(.6,math.min(1.6,tonumber(value)/100))
     elseif command=="resetposition" then
         settings.position=nil;settings.scale=1;frame:ClearAllPoints();frame:SetPoint("CENTER",UIParent,"CENTER",0,-145)
@@ -1279,8 +1265,11 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
     elseif (key=="reserve" or key=="mana") and tonumber(value) and tonumber(value)>=0 and tonumber(value)<=100 then settings[key]=tonumber(value)
     elseif command=="bleed immune" or command=="bleed clear" then
         local id=creatureID()
-        if id then ProtPilotOffenseBleedImmune[id]=command=="bleed immune" or nil
-        else say("Creature ID unavailable; use /rpilot bleed off.") end
+        if read(UnitCanAttack,"player","target")==true then
+            selectedBleedImmune=command=="bleed immune"
+            if id then ProtPilotOffenseBleedImmune[id]=selectedBleedImmune or nil end
+            say(id and "Bleed preference saved for this NPC." or "Bleed preference set for this target selection.")
+        end
     elseif command=="bleed off" or command=="bleed on" then settings.rend=command=="bleed on"
     elseif command:match("^threshold ") then
         local family,percent=command:match("^threshold (%a+) (%d+)$")
@@ -1300,6 +1289,9 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
     elseif key=="dispelcue" or key=="potions" or key=="breaks" or key=="selfheal" then
         if value=="on" or value=="off" then settings[key]=value=="on" end
     elseif key=="visibility" and (value=="always" or value=="combat" or value=="auto") then settings.visibility=value
+    elseif command=="exorcism dungeon on" or command=="exorcism dungeon off" then
+        say(catalog.SetExorcismDungeon(command=="exorcism dungeon on"))
+        if ProtPilotOptions.Refresh then ProtPilotOptions.Refresh() end
     elseif command=="exorcism learn" then
         catalog.ArmTargetExorcism()
         return
@@ -1317,7 +1309,8 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
         if spell then
             lines[#lines+1]="Spell usable "..field(read(C_Spell.IsSpellUsable,spell.id))
             lines[#lines+1]="In range "..field(read(C_Spell.IsSpellInRange,spell.id,"target"))
-            lines[#lines+1]="Cooldown seconds "..field(cooldown(spell))
+            local remaining=cooldown(spell)
+            lines[#lines+1]="Cooldown seconds "..(remaining and string.format("%.1f",remaining) or "unknown")
             lines[#lines+1]="Cost "..field(cost(spell)).." / power "..field(read(UnitPower,"player"))
         end
         lines[#lines+1]=catalog.ExorcismEvidenceReport()
@@ -1330,7 +1323,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
         table.sort(rows)
         survival.Report("Learned spellbook from latest out-of-combat scan. Compare with TANK-ABILITIES.md for tank rules.\n"..table.concat(rows,"\n"))
     elseif command=="report" or command:match("^why%s+") then
-        local lines={"Profile "..tostring(profileKey).." | targets "..enemyCount.." | "..tostring(ProtPilotTargets and ProtPilotTargets.source or "manual"),
+        local lines={"Profile "..tostring(profileKey).." | targets "..enemyCount.." | "..ProtPilotTargets.source,
             "Health "..tostring(survival.healthStatus).." | Movement "..tostring(survival.movementStatus).." | Dispel "..tostring(survival.dispelStatus)}
         lines[#lines+1]="Latest target cast="..lastEnemyCast
         lines[#lines+1]="DBM loaded="..tostring(DBM~=nil).." | timer start callbacks this session="..timerStarts.." | latest="..lastTimer
@@ -1345,20 +1338,35 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
                 if query==family:lower() or query==tostring(spell.id) or query==(spell.name or ""):lower() then
                     matched=true
                     local cd=cooldown(spell)
-                    local range=read(C_Spell.IsSpellInRange,spell.id,"target")
-                    local why="Ready checks passed; profile conditions or a higher priority decide placement"
-                    local spellCost=cost(spell)
-                    local curPower=number(read(UnitPower,"player"))
-                    local maxPower=number(read(UnitPowerMax,"player"))
-                    if (family=="exorcism" or family=="holyWrath") and catalog and catalog.ValidHolyTarget and not catalog.ValidHolyTarget(baseSpellID(spell.id)) then why="Target eligibility unconfirmed or ineligible"
-                    elseif (family=="rend" or family=="lacerate") and not bleedAllowed() then why="Bleeds disabled or target marked bleed-immune"
-                    elseif read(C_Spell and C_Spell.IsSpellUsable,spell.id)~=true then why="Unusable or usability unreadable"
-                    elseif cd==nil then why="Cooldown unreadable"
-                    elseif cd>0 then why="Cooldown "..string.format("%.1f",cd).."s"
-                    elseif range==false then why="Current target out of range or invalid"
-                    elseif family=="consecration" and class=="PALADIN" and curPower and maxPower and spellCost and (curPower-spellCost)<(maxPower*(settings.mana or 20)/100) then why="Held by mana reserve ("..tostring(settings.mana).."%)"
-                    elseif (family=="heroic" or family=="cleave" or family=="maul") and curPower and spellCost and curPower<((class=="DRUID" and (settings.aoe and 50 or 35) or settings.reserve)+spellCost) then why="Held by Rage reserve" end
-                    lines[#lines+1]=spell.name.." | "..why.." | cost "..tostring(cost(spell)).." | power "..tostring(read(UnitPower,"player"))
+                    local range=read(C_Spell and C_Spell.IsSpellInRange,spell.id,"target")
+                    local available=read(C_Spell and C_Spell.IsSpellUsable,spell.id)
+                    local amount,power=cost(spell),number(read(UnitPower,"player"))
+                    local base=catalog.Base(spell.id)
+                    local why
+                    if base==879 or base==2812 then
+                        local eligible,source=catalog.ValidHolyTarget(base)
+                        if read(UnitCanAttack,"player","target")~=true or read(UnitIsDeadOrGhost,"target")==true then
+                            why="No confirmed live attackable target"
+                        elseif not eligible then why="Target eligibility unconfirmed or ineligible ("..source..")" end
+                        lines[#lines+1]="Target evidence "..source
+                    end
+                    if not why then
+                        if available==false then why="Spell reported unusable"
+                        elseif available~=true then why="Spell usability unreadable"
+                        elseif cd==nil then why="Cooldown unreadable"
+                        elseif cd>0 then why=string.format("Cooldown %.1fs",cd)
+                        elseif amount and power and amount>power then why="Insufficient power"
+                        elseif range==false then why="Current target out of range or invalid"
+                        else why="Profile conditions and higher priorities decide placement" end
+                    end
+                    for i,action in ipairs(lastQueue) do
+                        if action.spell.id==spell.id then
+                            why=why..string.format(" | Queue slot %d at +%.1fs (%s)",i,action.delay or 0,action.reason)
+                            break
+                        end
+                    end
+                    lines[#lines+1]=spell.name.." | "..why.." | cost "..tostring(amount or "unknown").." | power "..tostring(power or "unknown")
+                    break
                 end
             end
             if not matched then lines[#lines+1]="No selected rank matched; use the spellbook name, family, or selected rank ID." end
@@ -1369,7 +1377,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
         say("Movement="..tostring(survival.movementStatus).." | Dispel cue="..tostring(survival.dispelStatus))
         say("Survival: health="..tostring(survival and survival.healthStatus).." control="..tostring(survival and survival.controlStatus))
         say("Potions="..tostring(settings.potions).." breaks="..tostring(settings.breaks).." selfheal="..tostring(settings.selfheal))
-        say("0.8.9 | "..(class or "unknown").." | "..lastReason)
+        say("0.9.1 | "..(class or "unknown").." | "..lastReason)
         say("Seal="..settings.seal.." | health="..tostring(settings.health).." | DBM="..tostring(DBM~=nil)
             .." | demo="..tostring(settings.demo))
         for family,spell in pairs(spells) do
@@ -1382,6 +1390,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
         say("/rpilot blessing auto|kings|might|manual; health on|off; demo on|off; boss on|off")
         say("/rpilot threshold DEFENSIVE|potion|selfheal PERCENT; potions|breaks|selfheal on|off; visibility auto|always|combat")
         say("/rpilot bossmap SPELLID physical|magic|any|clear; reserve NUMBER; mana PERCENT; bleed immune|clear|on|off")
+        say("/rpilot exorcism dungeon on|off")
     end
     preview=preview and command=="healthtest preview"
     update()
@@ -1396,6 +1405,7 @@ ProtPilotSettingsAPI={
         if key=="potionPercent" then return math.floor((settings.thresholds.potion or .30)*100+.5) end
         if key=="selfhealPercent" then return math.floor((settings.thresholds.selfheal or .45)*100+.5) end
         if key=="profile" then return ProtPilotCharacterDB and ProtPilotCharacterDB.profile or "auto" end
+        if key=="exorcismDungeon" then return (catalog.ExorcismDungeonSetting()) end
         return settings[key]
     end,
     set=function(key,value)
@@ -1403,11 +1413,16 @@ ProtPilotSettingsAPI={
         if key=="scalePercent" then settings.scale=math.max(.6,math.min(1.6,value/100))
         elseif key=="potionPercent" then settings.thresholds.potion=math.max(.05,math.min(.95,value/100))
         elseif key=="selfhealPercent" then settings.thresholds.selfheal=math.max(.05,math.min(.95,value/100))
+        elseif key=="exorcismDungeon" then say(catalog.SetExorcismDungeon(value))
         elseif key=="profile" then
             if not ProtPilotCharacterDB then ProtPilotCharacterDB={} end
             ProtPilotCharacterDB.profile=value;needsScan=true
         else settings[key]=value end
         update()
+    end,
+    exorcismDungeonAvailable=function()
+        local _,available=catalog.ExorcismDungeonSetting()
+        return available
     end,
     profileChoices=function() return catalog and catalog.Choices(class) or {{"auto","Automatic"}} end,
     resetDisplay=function()

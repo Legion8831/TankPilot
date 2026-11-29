@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Pilot adjustments to the supplied baseline, researched November 14, 2026.
 -- See README for sources and limitations. Conditions still require readable evidence.
+if not (ProtPilotCatalog and ProtPilotCatalog.trees) then return end
 local T=ProtPilotCatalog.trees
 local function e(id,gates) return {id=id,gates=gates or {}} end
 local function missing(id) return {t='debuff',id=id,neg=true,refresh=true} end
@@ -46,13 +47,15 @@ for _,key in ipairs({'st','cleave','aoe'}) do
 end
 -- A readable long-lived boss target is required for Doom; no invented time-to-die.
 -- Runtime suppresses Doom on ordinary mobs and keeps Agony available.
--- Fix incomplete Warlock Destruction Agony refresh gate (missing numeric n threshold).
-for _,key in ipairs({'st','cleave','aoe'}) do
-    local list=T.WARLOCK_F and T.WARLOCK_F.destruction and T.WARLOCK_F.destruction[key]
-    if list then
-        for _,item in ipairs(list) do
-            for _,g in ipairs(item.gates or {}) do
-                if g.t=='debuff' and g.id==980 and g.op=='<=' and g.n==nil then g.n=3 end
+
+-- Amplify Curse follows the refresh window of the Agony it prepares.
+for _,mode in ipairs({'st','cleave','aoe'}) do
+    for _,action in ipairs(T.WARLOCK_F.destruction[mode]) do
+        if action.id==18288 then
+            for _,condition in ipairs(action.gates) do
+                if condition.t=='debuff' and condition.id==980 and condition.op=='<=' and condition.n==nil then
+                    condition.n=1
+                end
             end
         end
     end

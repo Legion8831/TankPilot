@@ -1,11 +1,58 @@
-# Rotation Pilot 0.8.9
+# Rotation Pilot 0.9.1
 
-- **Health-band curve fix:** Sort health-triggered actions by ascending threshold before building disjoint client color curves so lower-threshold defensives/potions are never skipped or overlapped, and guard `C_CurveUtil` / `Enum.LuaCurveType` safely.
-- **Protection Paladin fixes:** Reset manual seal detection cleanly before scanning active seals, and route Holy Wrath (`2812`) through `ValidHolyTarget` while keeping Exorcism (`879`) confirmation strictly spell-specific.
-- **All-class gate safety:** Fix the incomplete Warlock Destruction Agony refresh gate (`n=3` in `PriorityUpdates.lua`) and guard numeric comparisons in `Profiles.lua:compare()` against missing bounds.
-- **Performance & diagnostics:** Throttle high-frequency `UNIT_AURA` and nameplate event bursts to 0.05s, expand `/rpilot why <spell>` to report mana/rage reserves and bleed immunity, and harden cross-file/secret-value guards across `Diagnostics.lua`, `DispelCue.lua`, `Targets.lua`, `Profiles.lua`, and `Offense.lua`.
+## 0.9.1 stability fixes
 
-# Rotation Pilot 0.8.8
+- Destruction checks Amplify Curse when Bane of Agony is absent or has at most one second left and Bane of Doom is absent. This matches the existing Agony refresh window. Unreadable comparisons remain unknown.
+- Defensive icons use the same priority and exact health thresholds for readable and restricted health. If the client cannot draw a health curve, the offensive queue remains visible.
+- Exorcism and Holy Wrath can reuse a previously observed undead or demon type for an identified dungeon NPC. Manual Exorcism confirmation and the dungeon suggestion remain specific to Exorcism.
+- Tank spell families with only a base ID now use the catalog's rank order. Manual tank seals recognize Light and Wisdom for Judgement. An immediate switch from a manual target count to automatic mode recounts enemies.
+- The spell report shows the selected queue slot and timing, target evidence for holy spells, and specific readiness checks. Restricted diagnostic values are labeled safely.
+
+The regression suite is in `validation`. Run `python3 validation/run_tank.py` from this folder on Linux with the Lua 5.4 shared library installed. The game loads only the files listed in the TOC.
+
+## Dungeon recommendations with limited target data
+
+The control line above the queue lists learned creature-specific spells. A question
+mark means the creature type is unknown. A match describes the creature type only.
+Boss immunity, positioning and the group's control plan still matter. Disable this
+line under **Display** if desired.
+
+| Class | Control options by creature type |
+| --- | --- |
+| Priest | Shackle Undead for undead |
+| Warlock | Banish for demons and elementals, Subjugate or Enslave Demon for demons |
+| Druid | Hibernate for beasts and dragonkin |
+| Hunter | Scare Beast for beasts |
+| Mage | Polymorph for beasts, humanoids and critters |
+| Rogue | Sap for humanoids while stealthed, with a readable out-of-combat target |
+| Paladin | Turn Undead for undead |
+
+For these hints the addon checks the live type, then a readable unit tooltip. It
+remembers observed types across pulls when it has an NPC ID. With no ID it can
+retain an observation for the current selection. A dungeon suggestion requires
+a learned, usable spell and respects readable cooldown and range checks.
+
+If a damage profile needs to know whether to apply its own timed debuff and WoW
+hides it, the queue can offer an estimated application with a question mark.
+Examples include Moonfire, Rake, Serpent Sting, Shadow Word: Pain, Flame Shock,
+Rupture, Corruption and Immolate. Previous casts supply approximate durations.
+If an unobserved resist, immunity or dispel ends the effect early, the estimate can
+last longer than the effect. Changing anonymous targets resets the local timers.
+Mana, combo-point and other requirements in the profile still apply.
+
+Arms and Fury can show Execute? when target health is hidden and the game
+reports Execute usable now. The health condition for an unrelated cooldown
+still needs readable evidence. For Rend, Lacerate and other tracked bleeds,
+`/ppoff bleed immune` can suppress attempts for the selected enemy when its
+NPC ID is hidden. A readable ID saves the preference for future spawns.
+
+# Rotation Pilot 0.8.10
+
+Exorcism? turns on automatically upon entering a party dungeon. The question
+mark indicates an unidentified enemy. Disable this hint for a particular dungeon
+under Rotation or with `/ppoff exorcism dungeon off` while inside.
+ 
+## Rotation Pilot 0.8.8
 
 Track successful seal replacements across ranks and report incoming DBM timer starts with their labels, durations and spell IDs when readable.
 
@@ -350,8 +397,8 @@ Strike. Taunt can appear when readable threat reports that the target is not
 securely attacking you. Shield Block requires the target to be attacking you.
 
 Paladin maintains Righteous Fury and the selected seal. Holy Shield receives
-mitigation priority, followed by affordable Consecration, Judgement, and Holy
-Strike. Exorcism is limited to readable Undead/Demon targets. Fury's Judgement
+mitigation priority. In single-target combat, a ready Exorcism on an eligible
+target comes before Consecration, Judgement, and Holy Strike. Fury's Judgement
 explicitly includes its taunt. This is an active-tank profile. Choose another seal
 or manual seal mode when off-tanking. Immunities are excluded from group
 defensive suggestions because of their impact on tanking and attacking.
@@ -479,22 +526,28 @@ Casting Righteousness no longer silently disables auto mode. Explicit manual
 or Fury settings are retained. After upgrading, /ppoff seal righteousness can
 still lock that seal if desired.
 
-When Exorcism works on a mob whose creature type is unreadable, the addon can
-remember a successful cast if the cast destination matches the current target
-and the cast identifier stays readable. You can also target that mob and use
-`/ppoff exorcism allow`, or undo the confirmation with `/ppoff exorcism clear`.
-A readable NPC ID lets the confirmation apply to later mobs with that same ID.
-Otherwise it expires when you change targets. Check the snapshot with
-`/ppoff exorcism`.
+## Exorcism on your action bar
 
-### Learning Exorcism targets
+Keep Exorcism on your usual key. Rotation Pilot can recommend it on the first
+pull when it recognizes an undead or demon. If you recognize an eligible mob
+that the addon cannot identify, cast Exorcism once using your normal button.
+Keep the mob selected. Once the cast succeeds, the helper can recommend
+Exorcism again when it is ready.
 
-Use this macro in place of your usual Exorcism button.
+The addon can reuse a verified NPC ID or a readable enemy name on later pulls.
+It saves name matches within the dungeon where it saw that enemy. A readable
+creature type or a successful cast with a confirmed destination can supply the
+evidence. When WoW hides the cast destination, the helper can credit the selected
+enemy for that fight. A focus or mouseover cast can make that inference wrong,
+so it expires when you change targets.
 
-```
-#showtooltip Exorcism
-/ppoff exorcism learn
-/cast [@target,harm,nodead] Exorcism
-```
+Inside party dungeons, unidentified enemies can receive an `Exorcism?` suggestion
+from the first pull. A readable ineligible type rules it out. To disable the hint
+for future visits, run `/ppoff exorcism dungeon off` inside that dungeon.
+Use `/ppoff exorcism dungeon on` to enable it again. The checkbox under **Rotation**
+controls the same setting. For pre-pull visibility, choose **Automatic** under
+**Display** or run `/ppoff visibility auto`.
 
-The addon waits for a successful Exorcism before confirming the selected target. A target change clears the current confirmation. When the NPC ID and the restricted-target spell rules are readable, the confirmation also applies to future encounters with that NPC ID.
+For troubleshooting, `/ppoff exorcism` shows the evidence for the selected
+target. Use `/ppoff exorcism allow` to confirm it manually or
+`/ppoff exorcism clear` to clear that confirmation.

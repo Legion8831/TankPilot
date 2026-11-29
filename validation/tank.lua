@@ -2,8 +2,8 @@ unpack=table.unpack
 local frames,textures,handlers={}, {}, {}
 local methods={}
 function methods:SetScript(k,v) self[k]=v end
-function methods:CreateTexture()
-    local t=setmetatable({}, {__index=methods}); textures[#textures+1]=t; return t
+function methods:CreateTexture(_,layer)
+    local t=setmetatable({}, {__index=methods}); textures[#textures+1]=t; if layer=="OVERLAY" then self.healthIcon=t end; return t
 end
 local hotkeys={}
 function methods:CreateFontString(_,_,template)
@@ -27,7 +27,7 @@ print=function(t) messages[#messages+1]=t end
 local marker=setmetatable({}, {__tostring=function() error("secret leaked") end})
 issecretvalue=function(v) return rawequal(v,marker) end
 issecrettable=function() return false end
-Enum={SpellBookSpellBank={Player=0},LuaCurveType={Linear=0}}
+Enum={SpellBookSpellBank={Player=0},LuaCurveType={Linear=0,Step=1}}
 GetTime=function() return clock end
 InCombatLockdown=function() return combat end
 UnitClass=function() return class,class end
@@ -63,11 +63,12 @@ local hp=.2
 CreateColor=function(r,g,b,a) return {GetRGBA=function() return r,g,b,a end} end
 C_CurveUtil={CreateColorCurve=function()
  local curve={points={}}
- function curve:SetType() end
+ function curve:SetType(kind) self.kind=kind end
  function curve:AddPoint(x,color) self.points[#self.points+1]={x,color} end
  return curve
 end}
 UnitHealthPercent=function(_,_,curve)
+ assert(curve.kind==Enum.LuaCurveType.Step,'health bands must switch at an exact boundary')
  local point=curve.points[1]
  for _,p in ipairs(curve.points) do if hp>=p[1] then point=p end end
  return point[2]
@@ -155,6 +156,11 @@ power=25
 UnitPowerMax=function() return 100 end
 costs[26573]=20
 tick(); assert(textures[1].texture==679)
+for _,mode in ipairs({'single','aoe'}) do
+    cmd(mode)
+    power=39;tick();assert(textures[1].texture==679,'preserve one unit below mana reserve')
+    power=40;tick();assert(textures[1].texture==26573,'allow at exact mana reserve')
+end
 -- Secret aura table isn't reported as absent or accessed.
 C_Secrets={ShouldSpellAuraBeSecret=function() return false end}
 C_UnitAuras={GetPlayerAuraBySpellID=function() return marker end}
@@ -194,7 +200,7 @@ assert(textures[1].texture==132337, "empty combat rotation must not fall through
 -- A lower-rank aura is found by localized name instead of prompting a recast.
 combat=false
 C_UnitAuras.GetPlayerAuraBySpellID=function() return nil end
-C_UnitAuras.GetAuraDataBySpellName=function(name,unit,filter)
+C_UnitAuras.GetAuraDataBySpellName=function(unit,name,filter)
     assert(unit=="player" and filter=="HELPFUL")
     if name==names[20154] then return {expirationTime=clock+30} end
     if name=="Spell465" then return {expirationTime=0} end
@@ -261,6 +267,33 @@ UnitHealth=function() return marker end; hp=.12; tick()
 assert(frames[5].shown and frames[5].alpha==1 and textures[4].texture==633,"visual LoH below 20 percent")
 hp=.25;tick();assert(frames[5].alpha==0 and frames[2].alpha==0,"second survival band masks offense")
 hp=.95;tick();assert(frames[2].alpha==1,"healthy restores offense")
+do
+    -- Record every visible icon and compare to the readable-health winner.
+    local function checkBand(fraction,expected)
+        hp=fraction
+        UnitHealth=function() return marker end;tick()
+        local count,chosen=0,nil
+        for _,f in ipairs(frames) do
+            if rawget(f,"healthIcon") and f.shown==true and f.alpha==1 then count=count+1;chosen=f.healthIcon.texture end
+        end
+        assert(count==1 and chosen==expected and frames[2].alpha==0,'exclusive visual band at '..fraction)
+        UnitHealth=function() return fraction*100 end;tick()
+        assert(textures[1].texture==expected,'readable and visual priority agree at '..fraction)
+    end
+    checkBand(.1999,633);checkBand(.20,858)
+    cmd('threshold layhands 40');checkBand(.25,633);checkBand(.30,633)
+    cmd('threshold layhands 30');checkBand(.2999,633)
+    cmd('threshold layhands 20')
+    UnitHealth=function() return marker end
+    local curveKind=Enum.LuaCurveType
+    Enum.LuaCurveType=nil;tick()
+    assert(frames[2].alpha==1 and ProtPilotSurvival.healthStatus=='visual fallback unavailable')
+    Enum.LuaCurveType=curveKind
+    local real=UnitHealthPercent
+    UnitHealthPercent=function() return {GetRGBA=function() return 1,1,1,marker end} end
+    tick();assert(rawequal(frames[2].alpha,marker) and rawequal(frames[5].alpha,marker),'client alpha passes through')
+    UnitHealthPercent=real
+end
 UnitHealth=function() return 25 end; tick()
 assert(textures[1].texture==858,"potion above LoH threshold")
 UnitHealth=function() return 15 end
@@ -337,12 +370,19 @@ ProtPilotSurvival.CreateDispelCue(frames[1],{id=1152,icon=1152},false)
 assert(groups==1,'no rebuilding each tick')
 ProtPilotSurvival.ShowDispelCue(true);assert(capturedContainer.shown)
 ProtPilotSurvival.ShowDispelCue(false);assert(not capturedContainer.shown)
+local realStep=Enum.LuaCurveType.Step
+Enum.LuaCurveType.Step=nil
+ProtPilotSurvival.CreateDispelCue(frames[1],{id=4987,icon=4987},true)
+assert(not capturedContainer.shown and ProtPilotSurvival.dispelStatus=='unavailable')
+Enum.LuaCurveType.Step=realStep
 CreateFrame=function(kind,...)
- if kind=='AuraContainer' then error('unsupported frame') end
+ if kind=='AuraContainer' then error(marker) end
  return oldCreate(kind,...)
 end
 ProtPilotSurvival.CreateDispelCue(frames[1],{id=4987,icon=4987},true)
 assert(ProtPilotSurvival.dispelStatus=='unavailable')
+ProtPilotSurvival.CreateDispelCue(frames[1],nil,false)
+assert(ProtPilotSurvival.dispelStatus=='no learned dispel')
 -- Options UI opens and changes real saved settings through its callbacks.
 local makeFrame=CreateFrame
 CreateFrame=function(kind,name,parent,template)
@@ -410,6 +450,7 @@ UnitIsUnit=identity
 npCount=1;clock=clock+.3;assert(ProtPilotTargets.Update('auto')==3,'short downgrade hysteresis')
 clock=clock+1;assert(ProtPilotTargets.Update('auto')==1)
 assert(ProtPilotTargets.Update('aoe')==4)
+assert(ProtPilotTargets.Update('auto')==1,'manual count cannot leak into immediate auto refresh')
 clock=clock+1;assert(ProtPilotTargets.Update('single')==1)
 local threat=UnitThreatSituation
 UnitThreatSituation=function() return marker end
@@ -421,7 +462,7 @@ C_Spell.GetSpellCooldown=originalCooldown
 C_Secrets={ShouldSpellAuraBeSecret=function() return false end}
 local auraMap={}
 C_UnitAuras={GetPlayerAuraBySpellID=function(id) return auraMap['player:'..id] end,
- GetAuraDataBySpellName=function(name,unit,filter)
+ GetAuraDataBySpellName=function(unit,name,filter)
    assert(unit=='player' or unit=='target','correct GetAuraDataBySpellName order')
    for _,id in ipairs(learned) do
      if name==(names[id] or 'Spell'..id) then return auraMap[unit..':'..id] end
@@ -539,6 +580,73 @@ combat=true;UnitCreatureType=function() return marker,marker end;tick()
 assert(textures[1].texture==5614,'retain same-target observation during combat')
 event('PLAYER_TARGET_CHANGED');tick()
 assert(textures[1].texture==679,'clear observation before evaluating new target')
+C_TooltipInfo=C_TooltipInfo or {}
+local oldUnitTooltip=C_TooltipInfo.GetUnit
+local tooltipLine='Level 22 Undead'
+C_TooltipInfo.GetUnit=function() return {lines={{leftText='Undead Slayer'},{leftText=tooltipLine}}} end
+event('PLAYER_TARGET_CHANGED');tick()
+assert(textures[1].texture==5614,'recognize eligible mob from level/type tooltip')
+tooltipLine='Level 22 Humanoid'
+event('PLAYER_TARGET_CHANGED');tick()
+assert(textures[1].texture==679,'ignore undead in unit name after target swap')
+local creatureLabel='Undead'
+C_TooltipInfo.GetUnit=function()
+    return {lines={{leftText='Tormented Soul'},{leftText='Level 13 (Elite)'},{leftText=creatureLabel},{leftText='100% Threat'}}}
+end
+event('PLAYER_TARGET_CHANGED');tick()
+assert(textures[1].texture==5614 and ProtPilotProfiles.HolyTargetSource()=='unit tooltip','Tormented Soul split tooltip')
+assert(ProtPilotProfiles.ExorcismEvidenceReport():find('left Undead',1,true),'report standalone tooltip type')
+creatureLabel=marker
+assert(ProtPilotProfiles.ExorcismEvidenceReport():find('left <restricted>',1,true),'report restricted row without formatting its value')
+creatureLabel='Humanoid'
+event('PLAYER_TARGET_CHANGED');tick()
+assert(textures[1].texture==679,'separate humanoid type')
+C_TooltipInfo.GetUnit=oldUnitTooltip
+do
+    local oldGUID,oldName=UnitGUID,UnitName
+    UnitGUID=function() return marker end
+    UnitName=function() return marker end
+    event('PLAYER_TARGET_CHANGED')
+    cmd('exorcism learn')
+    assert(not ProtPilotProfiles.ValidHolyTarget(879),'button alone must not confirm')
+    event('UNIT_SPELLCAST_SUCCEEDED','player',marker,5614)
+    assert(ProtPilotProfiles.ValidHolyTarget(879),'learn on restricted target with macro')
+    event('PLAYER_TARGET_CHANGED')
+    assert(not ProtPilotProfiles.ValidHolyTarget(879),'forget anonymous target on switch')
+    cmd('exorcism learn')
+    event('UNIT_SPELLCAST_FAILED','player',marker,5614)
+    assert(not ProtPilotProfiles.ValidHolyTarget(879),'failed press cannot teach later cast')
+    cmd('exorcism learn')
+    clock=clock+2
+    event('UNIT_SPELLCAST_SUCCEEDED','player',marker,5614)
+    assert(ProtPilotProfiles.ValidHolyTarget(879),'successful macro cast after pairing expired')
+    event('PLAYER_TARGET_CHANGED')
+    fresh('PALADIN',{879,26573,679})
+    clock=clock+2
+    for repeatCast=1,3 do
+        cd[879]=true
+        event('UNIT_SPELLCAST_SUCCEEDED','player',marker,879)
+        tick()
+        assert(textures[1].texture~=879,'respect cooldown')
+        clock=clock+15
+        cd[879]=false
+        tick()
+        assert(textures[1].texture==879,'restricted target: rank 879 returns to Now ahead of filler')
+    end
+    fresh('PALADIN',{5614,679})
+    cmd('exorcism learn')
+    event('UNIT_SPELLCAST_SENT','player',marker,'queued',5614)
+    clock=clock+2
+    event('UNIT_SPELLCAST_SUCCEEDED','player','queued',5614)
+    assert(ProtPilotProfiles.ValidHolyTarget(879),'delayed queued cast confirms the same anonymous target')
+    event('PLAYER_TARGET_CHANGED')
+    cmd('exorcism learn')
+    event('UNIT_SPELLCAST_SENT','player',marker,'queued',5614)
+    event('PLAYER_TARGET_CHANGED')
+    event('UNIT_SPELLCAST_SUCCEEDED','player','queued',5614)
+    assert(not ProtPilotProfiles.ValidHolyTarget(879),'queued cast cannot confirm a new target')
+    UnitGUID,UnitName=oldGUID,oldName
+end
 local mobID='111'
 UnitGUID=function() return 'Creature-0-0-0-0-'..mobID..'-0' end
 UnitName=function() return 'Dungeon ghoul' end
@@ -552,6 +660,99 @@ mobID='222';event('PLAYER_TARGET_CHANGED')
 assert(not ProtPilotProfiles.ValidHolyTarget(879),'different NPC')
 cmd('exorcism allow');assert(ProtPilotProfiles.ValidHolyTarget(879))
 cmd('exorcism clear');assert(not ProtPilotProfiles.ValidHolyTarget(879))
+-- Separate spawns can have the same visible name, or no readable identity at all.
+do
+    local oldInstance,oldGUID,oldID,oldName=GetInstanceInfo,UnitGUID,UnitCreatureID,UnitName
+    local oldType,oldTooltip,oldPlayer=UnitCreatureType,C_TooltipInfo.GetUnit,UnitIsPlayer
+    local dungeon,map,kind='Test dungeon',90001,'party'
+    local name,id,creature,tipType=marker,marker,marker,marker
+    GetInstanceInfo=function() return dungeon,kind,1,'Normal',5,0,false,map end
+    UnitGUID=function() return marker end
+    UnitCreatureID=function() return id end
+    UnitName=function() return name end
+    UnitCreatureType=function() return creature end
+    C_TooltipInfo.GetUnit=function()
+        return {lines={{leftText=marker},{leftText='Level 13 (Elite)'},{leftText=tipType}}}
+    end
+    local function nextMob() event('PLAYER_TARGET_CHANGED');tick() end
+    local function suggested() return textures[1].texture==879 end
+    fresh('PALADIN',{879,679})
+    assert(suggested(),'first dungeon entry automatically suggests Exorcism')
+    local sawHint,originalSetText=false,methods.SetText
+    methods.SetText=function(widget,value)
+        if value==(names[879] or 'Spell879')..'?' then sawHint=true end
+        originalSetText(widget,value)
+    end
+    tick()
+    methods.SetText=originalSetText
+    assert(sawHint,'label an unverified dungeon suggestion with a question mark')
+    for spawn=1,2 do
+        nextMob()
+        assert(suggested(),'fresh anonymous spawn gets a recommendation without a cast')
+        local _,source,uncertain=ProtPilotProfiles.ValidHolyTarget(879)
+        assert(uncertain and source=='dungeon preference (creature type unknown)')
+        assert(not ProtPilotProfiles.ValidHolyTarget(2812),'dungeon preference applies only to Exorcism')
+    end
+    local savedVisibility=ProtPilotOffenseDB.visibility
+    combat=false;cmd('visibility auto');nextMob()
+    assert(suggested() and frames[1].shown,'show the possible pull before the first cast')
+    cmd('visibility combat');tick();assert(not frames[1].shown,'respect combat-only display')
+    combat=true;cmd('visibility '..savedVisibility)
+    local report,oldReport=nil,ProtPilotSurvival.Report
+    ProtPilotSurvival.Report=function(text) report=text end
+    cmd('report')
+    assert(report:match('Now = [^\n]+ | Dungeon preference for an unidentified enemy'))
+    ProtPilotSurvival.Report=oldReport
+    cd[879]=true;tick();assert(not suggested(),'dungeon preference respects cooldown')
+    cd[879]=nil
+    tipType='Humanoid';nextMob();assert(not suggested(),'tooltip rules out a living enemy')
+    tipType=marker;creature='Beast';nextMob();assert(not suggested(),'readable creature type takes precedence')
+    creature=marker;UnitIsPlayer=function() return true end
+    nextMob();assert(not suggested(),'skip a player of unknown type')
+    UnitIsPlayer=oldPlayer
+
+    -- Persist independently of the selection and only for the opted-in instance.
+    map=90002;event('ZONE_CHANGED_NEW_AREA');assert(suggested(),'new dungeon automatically enabled')
+    cmd('exorcism dungeon off')
+    kind='none';event('PLAYER_ENTERING_WORLD');cmd('exorcism dungeon on')
+    assert(not ProtPilotSettingsAPI.exorcismDungeonAvailable() and not suggested(),'no open-world override')
+    kind,map='party',90001;event('PLAYER_ENTERING_WORLD')
+    assert(ProtPilotSettingsAPI.get('exorcismDungeon') and suggested(),'return visit restores the preference')
+    ProtPilotSettingsAPI.set('exorcismDungeon',false)
+    assert(not suggested(),'turning it off takes effect on the same target')
+
+    -- Confirm an identified cast and reuse only the matching name in this dungeon.
+    name='Tormented Soul';nextMob()
+    event('UNIT_SPELLCAST_SENT','player',name,marker,879)
+    event('UNIT_SPELLCAST_SUCCEEDED','player',marker,879)
+    clock=clock+15
+    nextMob()
+    assert(suggested() and ProtPilotProfiles.HolyTargetSource()=='learned name in this dungeon')
+    name='Another enemy';nextMob();assert(not suggested(),'different name is not remembered')
+    name='Tormented Soul';map=90002;event('PLAYER_ENTERING_WORLD')
+    assert(not suggested(),'same name in another dungeon has no match')
+    map=90001;event('PLAYER_ENTERING_WORLD')
+    assert(suggested(),'verified name survives re-entry')
+    cmd('exorcism clear');nextMob();assert(not suggested(),'clear removes saved named confirmation')
+    -- A scoped suggestion alone is never saved to the NPC or name cache.
+    name='Unconfirmed enemy';id=99123;nextMob()
+    cmd('exorcism dungeon on');assert(suggested());cmd('exorcism dungeon off')
+    nextMob();assert(not suggested())
+    -- Direct evidence can distinguish different NPC IDs with the same name.
+    creature='Undead';nextMob();assert(suggested())
+    id,creature=99124,marker;nextMob();assert(not suggested(),'different visible ID overrides name match')
+    id=99123;nextMob();assert(suggested() and ProtPilotProfiles.HolyTargetSource()=='learned creature type')
+    assert(ProtPilotProfiles.ValidHolyTarget(2812),'verified undead type applies to Holy Wrath')
+    -- Fall back to a dungeon name when its instance map ID is unavailable.
+    dungeon,map='Dungeon with readable name',marker;id,name=marker,marker
+    event('PLAYER_ENTERING_WORLD');cmd('exorcism dungeon on');assert(suggested())
+    dungeon=marker;event('PLAYER_ENTERING_WORLD');assert(suggested(),'party dungeon without a readable key')
+    kind='raid';event('PLAYER_ENTERING_WORLD');assert(not suggested());kind='party'
+    dungeon='Dungeon with readable name';event('PLAYER_ENTERING_WORLD');assert(suggested())
+    GetInstanceInfo,UnitGUID,UnitCreatureID,UnitName=oldInstance,oldGUID,oldID,oldName
+    UnitCreatureType,C_TooltipInfo.GetUnit=oldType,oldTooltip
+    event('PLAYER_ENTERING_WORLD')
+end
 IsInGroup=function() return false end
 UnitClassification=function() return 'worldboss' end
 fresh('PALADIN',{20154,21082,20271,20164})
@@ -562,6 +763,21 @@ event('PLAYER_TARGET_CHANGED')
 event('CHAT_MSG_MONSTER_EMOTE','%s attempts to run away in fear!','Dungeon ghoul')
 assert(textures[1].texture==20164 and textures[2].texture==20271 and textures[3].texture==20154,'runner seal sequence')
 
+do
+    local previousUnitIsUnit=UnitIsUnit
+    UnitIsUnit=function(a,b) return a=='targettarget' and b=='player' end
+    fresh('PALADIN',{679,1311015})
+    UnitCastingInfo=function(unit)
+        if unit=='target' then return 'Mind Blast',nil,nil,nil,(clock+1)*1000,nil,nil,false,99999 end
+    end
+    event('UNIT_SPELLCAST_START','target','mock',99999)
+    assert(textures[1].texture==1311015,'Mind Blast cast can prompt bulwark without DBM')
+    UnitIsUnit=function() return false end
+    tick();assert(textures[1].texture~=1311015,'skip cast on someone else')
+    UnitIsUnit=previousUnitIsUnit
+    UnitCastingInfo=nil
+    event('UNIT_SPELLCAST_STOP','target','mock',99999)
+end
 -- Interrupts need an interruptible, in-range live cast, then resume the profile.
 UnitCastingInfo=function(unit)
  if unit=='target' then return 'Enemy heal',nil,nil,clock*1000,(clock+2)*1000,nil,nil,false end
@@ -640,7 +856,17 @@ key='SHIFT-5';event('UPDATE_BINDINGS');assert(hotkeys[1].text=='S-5')
 ActionButton5.action=17;event('ACTIONBAR_PAGE_CHANGED');assert(hotkeys[1].text=='')
 
 assert(SLASH_PROTPILOTOFFENSE1=="/rpilot" and SLASH_PROTPILOTOFFENSE2=="/ppoff")
-cmd("why 26573")
+do
+    local original=ProtPilotSurvival.Report
+    local report
+    ProtPilotSurvival.Report=function(text) report=text end
+    cmd("why 26573");assert(report:find("Queue slot 1",1,true))
+    local fn=C_Spell.IsSpellUsable
+    C_Spell.IsSpellUsable=function() return marker end
+    tick();cmd("why 26573");assert(report:find("Spell usability unreadable",1,true))
+    C_Spell.IsSpellUsable=fn
+    ProtPilotSurvival.Report=original
+end
 cmd("report")
 
 -- A lower rank cast replaces the previous seal even if the aura query lags.
@@ -659,52 +885,157 @@ cast(20287)
 assert(textures[1].texture==20271,"highest rank replacement recognized")
 clock=clock+31;tick();assert(textures[1].texture==20287,"expired seal returns to queue")
 
--- 0.8.9 regression tests: sorted health bands, gate bounds, manual seal reset, and why diagnostics.
--- 1. Warlock Destruction Agony gate has numeric n=3 and compare() rejects nil bounds safely.
-local destr = ProtPilotCatalog.trees.WARLOCK_F.destruction.st
-local foundAgonyGate = false
-for _, item in ipairs(destr) do
-    for _, g in ipairs(item.gates or {}) do
-        if g.t == "debuff" and g.id == 980 and g.op == "<=" then
-            assert(g.n == 3, "Warlock Destruction Agony gate must have n=3")
-            foundAgonyGate = true
-        end
+-- Dungeon fallbacks remain target-specific even when every hostile GUID is hidden.
+do
+    local P=ProtPilotProfiles
+    GetInstanceInfo=function() return 'Test','party',1,'Normal',5,0,false,99101 end
+    UnitGUID=function() return marker end
+    UnitName=function() return 'Current target' end
+    UnitCreatureType=function() return marker,marker end
+    UnitCanAttack=function() return true end
+    UnitIsDeadOrGhost=function() return false end
+    UnitClassification=function() return 'normal' end
+    UnitIsPlayer=function() return false end
+    UnitAffectingCombat=function() return false end
+    IsStealthed=function() return true end
+    C_TooltipInfo.GetUnit=function() return {lines={}} end
+    ProtPilotCharacterDB={profile='discipline'}
+    C_Secrets={ShouldSpellAuraBeSecret=function() return true end}
+    C_Spell.IsSpellInRange=function() return true end
+    hp,power=1,100
+    UnitHealth=function() return 100 end;UnitHealthMax=function() return 100 end
+    fresh('PRIEST',{589,585,9484});cmd('single')
+    assert(textures[1].texture==589,'hidden SW:P can enter queue')
+    cast(589);assert(textures[1].texture==585,'own cast suppresses repeat')
+    clock=clock+19;tick();assert(textures[1].texture==589,'estimated expiry allows refresh')
+    cast(589);event('PLAYER_TARGET_CHANGED');assert(textures[1].texture==589,'anonymous swap resets timer')
+    event('UNIT_SPELLCAST_SENT','player','Focus target','cast-focus',589)
+    event('UNIT_SPELLCAST_SUCCEEDED','player','cast-focus',589)
+    clock=clock+2;tick();assert(textures[1].texture==589,'focus cast does not mark selected mob')
+    local always=function() return true end
+    for _,rule in ipairs({{'PRIEST',9484,6},{'DRUID',2637,2},{'HUNTER',1513,1},{'MAGE',118,8},
+        {'ROGUE',6770,7},{'WARLOCK',710,4},{'WARLOCK',1098,3},{'PALADIN',2878,6}}) do
+        local c,id,kind=table.unpack(rule)
+        local book={[id]='Control'}
+        UnitCreatureType=function() return nil,kind end
+        P.ClearTarget();assert(P.ControlHint(c,book,always)=='Control · Control')
+        UnitCreatureType=function() return marker,marker end
+        assert(P.ControlHint(c,book,always)=='Control · Control','retain observed type for same mob')
+        P.ClearTarget();assert(P.ControlHint(c,book,always)=='Control · Control?')
+        UnitCreatureType=function() return nil,9 end
+        assert(not P.ControlHint(c,book,always),'wrong creature type excluded')
+    end
+    ProtPilotCharacterDB={profile='arms'}
+    UnitHealth=function() return marker end
+    UnitHealthMax=function() return marker end
+    fresh('WARRIOR',{5308});tick();assert(textures[1].texture==5308,'Execute ready despite unreadable target health')
+    unusable[5308]=true;tick();assert(textures[1].texture~=5308,'Execute requires real spell usability')
+end
+
+do
+    local P=ProtPilotProfiles
+    local id=99128
+    UnitCreatureID=function() return id end
+    UnitCreatureType=function() return nil,6 end
+    P.ClearTarget()
+    local book={[9484]='Shackle'}
+    local ready=function() return true end
+    assert(P.ControlHint('PRIEST',book,ready)=='Control · Shackle')
+    UnitCreatureType=function() return marker,marker end
+    P.ClearTarget()
+    assert(P.ControlHint('PRIEST',book,ready)=='Control · Shackle','recognized NPC type is reused')
+    id=99129;P.ClearTarget()
+    assert(P.ControlHint('PRIEST',book,ready)=='Control · Shackle?','no learned type leaks to another NPC')
+    assert(not P.ControlHint('PRIEST',book,function() return false end),'unusable control is suppressed')
+    UnitCreatureID=function() return marker end
+    ProtPilotCharacterDB={profile='protection'}
+    fresh('WARRIOR',{772})
+    cmd('bleed immune');tick();assert(textures[1].texture~=772,'ignore immune selection with hidden ID')
+    event('PLAYER_TARGET_CHANGED');assert(textures[1].texture==772,'next anonymous enemy can bleed')
+    cast(772);assert(textures[1].texture~=772,'Rend is not repeated immediately')
+    local unknownAura=function() return nil end
+    local ctx={byID={},aura=unknownAura}
+    for _,spellID in ipairs({1978,8921,1822,1943,8050,589,172,348}) do
+        local action={t='debuff',id=spellID,neg=true,refresh=true}
+        P.ClearTarget()
+        assert(P.Gate(action,ctx,{time=0},spellID)==true,'unknown own upkeep fallback')
+        P.RecordCast(spellID)
+        assert(P.Gate(action,ctx,{time=0},spellID)==false,'already applied estimate')
+        assert(P.Gate({t='stack',id=spellID,op='>=',n=2,tgt=true},ctx,{time=0},spellID)==nil,'no invented stacks')
     end
 end
-assert(foundAgonyGate, "expected Warlock Destruction Agony gate")
-assert(ProtPilotProfiles.Gate({t="targets", op="<=", n=nil}, {targets=1}, {time=0}) == nil, "nil bound must evaluate to unknown")
 
--- 2. Sorted health bands: a defensive with a lower custom threshold than Lay on Hands is not skipped.
-ProtPilotCharacterDB = {profile = "protection"}
-ProtPilotSettingsAPI.set("health", true)
-IsInGroup = function() return false end
-UnitHealth = function() return marker end
-cmd("threshold protection 15")
-fresh("PALADIN", {20154, 20271, 633, 498})
-hp = 0.10; tick()
-assert(frames[5].shown and frames[5].alpha == 1 and textures[4].texture == 498, "lowest threshold (15%) renders in band 1")
-hp = 0.18; tick()
-assert(frames[5].alpha == 0 and frames[2].alpha == 0, "second band (15-20%) masks offense when band 1 is off")
-hp = 0.95; tick()
-assert(frames[2].alpha == 1, "healthy restores offense")
-cmd("threshold protection 35")
-UnitHealth = function() return 100 end
-ProtPilotSettingsAPI.set("health", false)
+do
+    local P=ProtPilotProfiles
+    local ctx={byID={},aura=function() return false end}
+    local m={time=0}
+    assert(P.Gate({t='debuff',id=980,op='<='},ctx,m)==nil,'incomplete comparison is unknown')
+    for _,mode in ipairs({'st','cleave','aoe'}) do
+        local seen=false
+        for _,entry in ipairs(ProtPilotCatalog.trees.WARLOCK_F.destruction[mode]) do
+            if entry.id==18288 then
+                seen=true
+                local g=entry.gates[2]
+                ctx.aura=function() return false end
+                assert(P.Gate(g,ctx,m)==true)
+                ctx.aura=function() return true,clock+1 end
+                assert(P.Gate(g,ctx,m)==true)
+                ctx.aura=function() return true,clock+1.01 end
+                assert(P.Gate(g,ctx,m)==false)
+            end
+        end
+        assert(seen)
+    end
+    local function checkGates(list)
+        for _,g in ipairs(list or {}) do
+            if g.op then
+                assert(type(g.n)=='number' or type(g.pct)=='number','missing operand for '..g.t)
+            end
+            if g.g then checkGates(g.g) end
+        end
+    end
+    for _,classTrees in pairs(ProtPilotCatalog.trees) do
+        for _,tree in pairs(classTrees) do
+            if type(tree)=='table' then
+                for _,mode in ipairs({'st','cleave','aoe'}) do
+                    for _,entry in ipairs(tree[mode] or {}) do checkGates(entry.gates) end
+                end
+            end
+        end
+    end
+    C_Spell.IsSpellInRange=function() return false end
+    assert(P.Gate({t='near'},{class='MAGE'},m)==false)
+    C_Spell.IsSpellInRange=function() return marker end
+    assert(P.Gate({t='near'},{class='MAGE'},m)==nil)
+    ProtPilotSurvival.Log('restricted test',marker)
+    ProtPilotSurvival.Log('arbitrary error object',setmetatable({}, {__tostring=function() error('unsafe conversion') end}))
+end
 
--- 3. Protection Paladin manual seal mode does not recommend Judgement when no seal is active.
-auraMap = {}
-fresh("PALADIN", {20154, 20271, 679})
-cmd("seal manual"); tick()
-assert(textures[1].texture == 679, "manual seal with no active seal falls through to Holy Strike")
-cmd("seal auto")
+do
+    local env=setmetatable({ProtPilotCatalog=false,ProtPilotProfiles=false}, {__index=_G})
+    for _,file in ipairs({'PriorityUpdates','Profiles','Offense'}) do
+        assert(loadfile('ProtPilotOffense/'..file..'.lua','t',env))()
+    end
+    assert(messages[#messages]:find('profile catalog',1,true))
+    ProtPilotCharacterDB={profile='protection'}
+    C_Spell.IsSpellInRange=function() return true end
+    UnitHealth=function() return 100 end;UnitHealthMax=function() return 100 end
+    power=100
+    fresh('PALADIN',{20924,20116,26573,20923,20922});cmd('single')
+    assert(textures[1].texture==20924,'highest Consecration rank from shuffled IDs')
+    local old=C_Spell.GetSpellPowerCost
+    C_Spell.GetSpellPowerCost=function() return {marker} end
+    tick();cmd('why 20924')
+    C_Spell.GetSpellPowerCost=old
+end
 
--- 4. /rpilot why reports mana reserve and bleed-immune reasons cleanly.
-power = 25
-UnitPowerMax = function() return 100 end
-costs[26573] = 20
-fresh("PALADIN", {26573, 679})
-cmd("why consecration")
-cmd("bleed off")
-fresh("WARRIOR", {772, 7386})
-cmd("why rend")
-cmd("bleed on")
+do
+    C_Secrets={ShouldSpellAuraBeSecret=function() return true end}
+    C_UnitAuras=nil
+    for _,seal in ipairs({20349,20357}) do
+        fresh('PALADIN',{20154,seal,20271});cmd('seal manual')
+        assert(textures[1].texture==132337,'manual mode waits for a player-selected seal')
+        cast(seal)
+        assert(textures[1].texture==20271,'Judgement recognizes manually chosen Light or Wisdom')
+    end
+end
