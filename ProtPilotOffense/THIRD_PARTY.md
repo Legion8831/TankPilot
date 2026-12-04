@@ -30,3 +30,10 @@ protected-call guards, manual overrides, diagnostics and a delayed downgrade.
 Offense.lua caches readable base cooldowns outside combat following the approach
 in BlizzardAPI/CooldownTracking.lua. PriorityUpdates.lua contains Pilot-specific
 adjustments; README lists the guide checks and remaining limitations.
+
+0.9.3-0.9.6 (modified December 4, 2026): Migrated all modules to a private addon
+namespace, pruned per-target effect and DBM timer caches, scoped unit events,
+added Rotation Pilot-specific priority updates, off-GCD tank pip, loose-mob
+threat counting in Targets.lua, raid-buff equivalence, Paladin/Druid interrupts,
+Bindings.xml keybinds, smart burst-cooldown modes, proc overlay fallback,
+category borders/cooldown sweep, bar-addon keybind scanning, and out-of-range cues.

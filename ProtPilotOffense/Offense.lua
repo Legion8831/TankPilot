@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
 -- Rotation Pilot 0.9.6. All recommendations require a manual player action.
 local addonName, NS = ...
 NS = NS or {}
