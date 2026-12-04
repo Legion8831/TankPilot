@@ -1,12 +1,15 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Adapted from JustAC GetEngagedEnemyCount, Copyright (C) 2024-2026 wealdly.
 -- Counts engaged enemies, not every visible or neutral creature. No CVars changed.
-ProtPilotTargets={count=1,source='not scanned'}
-local T=ProtPilotTargets
+local _, NS = ...
+local T = {count=1,source='not scanned'}
+NS.Targets = T
+local NAMEPLATES = {}
+for i=1,40 do NAMEPLATES[i]='nameplate'..i end
 local function read(fn,...)
     if type(fn)~='function' then return nil end
     local ok,v=pcall(fn,...)
-    if not ok or issecretvalue and issecretvalue(v) then return nil end
+    if not ok or (issecretvalue and issecretvalue(v)) or (type(v)=='table' and issecrettable and issecrettable(v)) then return nil end
     return v
 end
 function T.Update(mode)
@@ -18,7 +21,7 @@ function T.Update(mode)
     T.at=now;T.mode=mode
     local count,unknown,targetSeen,identityUnknown=0,false,false,false
     for i=1,40 do
-        local unit='nameplate'..i
+        local unit=NAMEPLATES[i]
         local exists=read(UnitExists,unit)
         if exists==nil then unknown=true end
         if exists==true and read(UnitCanAttack,'player',unit)==true and read(UnitIsDeadOrGhost,unit)~=true then

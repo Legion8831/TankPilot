@@ -2,8 +2,11 @@
 -- Health readback approach adapted from JustAC 6.2.1, Copyright (C) 2024-2026 wealdly.
 -- Modified for Tank Pilot 0.4.0: guarded tri-state results, limited thresholds,
 -- readable-value preference, deterministic control-break selection and potion checks.
-ProtPilotSurvival = {}
-local S = ProtPilotSurvival
+local _, NS = ...
+NS = NS or {}
+NS.VERSION = '0.9.3'
+local S = NS.Survival or {}
+NS.Survival = S
 local function safe(v)
     if issecretvalue and issecretvalue(v) then return nil end
     if type(v)=='table' and issecrettable and issecrettable(v) then return nil end
@@ -39,8 +42,11 @@ function S.Breaker(ready)
         local data=call(api.GetActiveLossOfControlData,i)
         local kind=data and safe(data.locType)
         if type(kind)=='string' then
-            for _,id in ipairs(breaks[kind] or {}) do
-                if ready(id) then return id,kind end
+            local list=breaks[kind]
+            if list then
+                for _,id in ipairs(list) do
+                    if ready(id) then return id,kind end
+                end
             end
         end
     end
@@ -48,18 +54,25 @@ end
 -- Healing potion subset of JustAC's Forever consumable catalog, strongest first.
 local potions={241650,282011,13446,223913,247242,3928,247241,1710,223914,
     287977,247240,929,268883,4596,247239,858,287967,268882,118}
+local potionResult={id=0,name='',icon=134829,item=true}
 function S.Potion()
     if not C_Item then return nil end
     for _,id in ipairs(potions) do
         local count=call(C_Item.GetItemCount,id,false,false,false)
-        local usable=call(C_Item.IsUsableItem,id)
-        local start,duration,enabled=call(C_Item.GetItemCooldown,id)
-        if type(count)=='number' and count>0 and usable==true and
-            type(start)=='number' and type(duration)=='number' and
-            (enabled==1 or enabled==true) and start+duration<=GetTime() then
-            local name=call(C_Item.GetItemNameByID,id)
-            local icon=call(C_Item.GetItemIconByID,id)
-            return {id=id,name=name or ('Healing potion '..id),icon=icon or 134829,item=true}
+        if type(count)=='number' and count>0 then
+            local usable=call(C_Item.IsUsableItem,id)
+            if usable==true then
+                local start,duration,enabled=call(C_Item.GetItemCooldown,id)
+                if type(start)=='number' and type(duration)=='number' and
+                    (enabled==1 or enabled==true) and start+duration<=GetTime() then
+                    local name=call(C_Item.GetItemNameByID,id)
+                    local icon=call(C_Item.GetItemIconByID,id)
+                    potionResult.id=id
+                    potionResult.name=name or ('Healing potion '..id)
+                    potionResult.icon=icon or 134829
+                    return potionResult
+                end
+            end
         end
     end
 end

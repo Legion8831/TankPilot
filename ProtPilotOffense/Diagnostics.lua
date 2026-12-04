@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
-local S=ProtPilotSurvival
+local _, NS = ...
+local S = NS.Survival
 local lines,last={},{}
 local function restricted(v)
     return (issecretvalue and issecretvalue(v)) or
@@ -50,6 +51,6 @@ function S.Report(summary)
         edit:SetFontObject(ChatFontNormal);edit:SetWidth(660);edit:SetMaxLetters(0)
         edit:SetScript('OnEscapePressed',function() reportFrame:Hide() end);scroll:SetScrollChild(edit)
     end
-    edit:SetText('Rotation Pilot 0.9.2\n'..summary..'\nLast 200 changes; timestamps are session seconds.\n'..table.concat(lines,'\n'))
+    edit:SetText('Rotation Pilot '..(NS.VERSION or '0.9.3')..'\n'..summary..'\nLast 200 changes; timestamps are session seconds.\n'..table.concat(lines,'\n'))
     reportFrame:Show();edit:SetFocus();edit:HighlightText()
 end

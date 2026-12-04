@@ -37,10 +37,12 @@
 -- Ids are rank 1; rankChains lists every rank so the runtime can show the highest known.
 
 -- Adapted for Pilot 0.6.0: data registration only, no JustAC dependency.
-ProtPilotCatalog={}
+local _, NS = ...
+local Catalog = {}
+NS.Catalog = Catalog
 local RotationImport={RegisterForever=function(trees,chains,classSpells)
-    ProtPilotCatalog.trees=trees; ProtPilotCatalog.chains=chains
-    ProtPilotCatalog.classSpells=classSpells
+    Catalog.trees=trees; Catalog.chains=chains
+    Catalog.classSpells=classSpells
 end}
 
 RotationImport.RegisterForever({

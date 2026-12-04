@@ -1,19 +1,20 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- AuraContainer registration adapted from JustAC 6.2.1 UISootheCue.lua,
 -- Copyright (C) 2024-2026 wealdly. Modified: player disease/poison cue.
-local S=ProtPilotSurvival
-local container,attempted
+local _, NS = ...
+local S = NS.Survival
+local container,attempted,lastShown
 S.dispelStatus='not initialized'
 function S.CreateDispelCue(parent,spell,cleanse)
     if InCombatLockdown() then return end
     if not spell then
-        if container then container:Hide();container=nil end
+        if container then container:Hide();container=nil;lastShown=nil end
         attempted=nil
         S.dispelStatus='no learned dispel'
         return
     end
     if attempted==spell.id then return end
-    if container then pcall(container.Hide,container);container=nil end
+    if container then pcall(container.Hide,container);container=nil;lastShown=nil end
     local style=Enum and Enum.CustomAuraButtonDispelTypeTextureStyle
     local step=Enum and Enum.LuaCurveType and Enum.LuaCurveType.Step
     if step==nil or not (style and style.PreserveAsset and C_CurveUtil and C_CurveUtil.CreateColorCurve and CreateColor) then
@@ -54,7 +55,7 @@ function S.CreateDispelCue(parent,spell,cleanse)
             {maxFrameCount=40,initializeFrame=initialize})
         if registrationFailed then error('Dispel button setup failed') end
         candidate:Hide()
-        container=candidate
+        container=candidate;lastShown=false
         S.dispelStatus='registered; visual confirmation needed'
     end)
     if not ok then
@@ -65,9 +66,9 @@ function S.CreateDispelCue(parent,spell,cleanse)
 end
 function S.ShowDispelCue(enabled)
     if not container then return end
+    local want=enabled and S.dispelStatus~='button setup failed' or false
+    if lastShown==want then return end
     -- Never inspect engine-owned buttons or infer aura presence from their visibility.
-    local ok=pcall(function()
-        if enabled and S.dispelStatus~='button setup failed' then container:Show() else container:Hide() end
-    end)
-    if not ok then S.dispelStatus='visibility failed' end
+    local ok=pcall(want and container.Show or container.Hide,container)
+    if ok then lastShown=want else S.dispelStatus='visibility failed' end
 end

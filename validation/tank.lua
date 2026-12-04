@@ -17,6 +17,10 @@ function methods:SetAlpha(v) self.alpha=v end
 function methods:Show() self.shown=true end
 function methods:Hide() self.shown=false end
 function methods:GetPoint() return "CENTER",nil,"CENTER",0,-145 end
+local registeredUnitEvents={}
+function methods:RegisterUnitEvent(ev,u1,u2)
+    registeredUnitEvents[ev]={u1,u2}
+end
 setmetatable(methods,{__index=function() return function() end end})
 function CreateFrame() local f=setmetatable({}, {__index=methods}); frames[#frames+1]=f; return f end
 UIParent={}; SlashCmdList={}
@@ -73,18 +77,34 @@ UnitHealthPercent=function(_,_,curve)
  for _,p in ipairs(curve.points) do if hp>=p[1] then point=p end end
  return point[2]
 end
-dofile("ProtPilotOffense/Survival.lua")
-dofile("ProtPilotOffense/Diagnostics.lua")
-dofile("ProtPilotOffense/DispelCue.lua")
-dofile("ProtPilotOffense/Options.lua")
-dofile("ProtPilotOffense/ForeverData.lua")
-dofile("ProtPilotOffense/PriorityUpdates.lua")
-dofile("ProtPilotOffense/Profiles.lua")
-dofile("ProtPilotOffense/Targets.lua")
-dofile("ProtPilotOffense/Offense.lua")
+local NS={}
+local function loadAddon(path)
+    local chunk,err=loadfile(path)
+    assert(chunk,err)
+    return chunk("ProtPilotOffense",NS)
+end
+loadAddon("ProtPilotOffense/Survival.lua")
+loadAddon("ProtPilotOffense/Diagnostics.lua")
+loadAddon("ProtPilotOffense/DispelCue.lua")
+loadAddon("ProtPilotOffense/Options.lua")
+loadAddon("ProtPilotOffense/ForeverData.lua")
+loadAddon("ProtPilotOffense/PriorityUpdates.lua")
+loadAddon("ProtPilotOffense/Profiles.lua")
+loadAddon("ProtPilotOffense/Targets.lua")
+loadAddon("ProtPilotOffense/Offense.lua")
+for _,name in ipairs({"ProtPilotSurvival","ProtPilotOptions","ProtPilotCatalog",
+    "ProtPilotProfiles","ProtPilotTargets","ProtPilotSettingsAPI"}) do
+    assert(_G[name]==nil,"leaked global: "..name)
+end
+local ProtPilotSurvival,ProtPilotOptions,ProtPilotCatalog,ProtPilotProfiles,ProtPilotTargets,ProtPilotSettingsAPI =
+    NS.Survival,NS.Options,NS.Catalog,NS.Profiles,NS.Targets,NS.SettingsAPI
 local driver=frames[#frames]
 local function tick() driver.OnUpdate(driver,.1) end
 local function event(...) driver.OnEvent(driver,...) end
+tick()
+assert(ProtPilotOffenseDB==nil,"OnUpdate must not initialize DB before ADDON_LOADED")
+event("ADDON_LOADED","ProtPilotOffense")
+assert(type(ProtPilotOffenseDB)=="table" and type(ProtPilotCharacterDB)=="table","ADDON_LOADED initializes SavedVariables")
 local function fresh(c,ids)
  combat=false; class=c; learned=ids; cd={}; unusable={}; clock=clock+100
  event("PLAYER_ENTERING_WORLD"); combat=true; tick()
@@ -1012,9 +1032,9 @@ do
 end
 
 do
-    local env=setmetatable({ProtPilotCatalog=false,ProtPilotProfiles=false}, {__index=_G})
+    local emptyNS={}
     for _,file in ipairs({'PriorityUpdates','Profiles','Offense'}) do
-        assert(loadfile('ProtPilotOffense/'..file..'.lua','t',env))()
+        assert(loadfile('ProtPilotOffense/'..file..'.lua'))('ProtPilotOffense',emptyNS)
     end
     assert(messages[#messages]:find('profile catalog',1,true))
     ProtPilotCharacterDB={profile='protection'}
@@ -1058,4 +1078,57 @@ do
     event('PLAYER_REGEN_DISABLED')
     assert(nameplateReads>0,'combat event resumes nameplate scans immediately')
     UnitExists=exists
+end
+
+-- 0.9.3 regressions: raid event scoping, leak pruning, DBM timer guards, and Exorcism fail suppression.
+do
+    assert(registeredUnitEvents.UNIT_AURA and registeredUnitEvents.UNIT_AURA[1]=="player" and registeredUnitEvents.UNIT_AURA[2]=="target",
+        "UNIT_AURA must use RegisterUnitEvent for player/target")
+    assert(registeredUnitEvents.UNIT_SPELLCAST_SUCCEEDED and registeredUnitEvents.UNIT_SPELLCAST_SUCCEEDED[1]=="player",
+        "UNIT_SPELLCAST_SUCCEEDED must use RegisterUnitEvent")
+    fresh('WARRIOR',{772,7386})
+    local before=NS.TargetEffectCount()
+    UnitGUID=function() return "Creature-0-0-0-0-999-1" end
+    event("UNIT_SPELLCAST_SUCCEEDED","raid17","c-raid",772)
+    assert(NS.TargetEffectCount()==before,"non-player/target unit events must be ignored")
+
+    for i=1,10 do
+        UnitGUID=function() return "Creature-0-0-0-0-500-"..i end
+        cast(772)
+    end
+    assert(NS.TargetEffectCount()==10 and ProtPilotProfiles.RecentEffectCount()>=10,"target debuffs tracked during combat")
+    event("PLAYER_REGEN_ENABLED")
+    assert(NS.TargetEffectCount()==0,"targetEffects cleared on leaving combat")
+    assert(ProtPilotProfiles.RecentEffectCount()==0,"target entries in recentEffects pruned on leaving combat")
+
+    cmd("boss off")
+    cmd("demo on")
+    callbacks.DBM_TimerBegin("DBM_TimerBegin","ignored-bar","Tank Buster",10,nil,"next",nil)
+    assert(NS.TimerCount()==0,"DBM timers must not accumulate when boss warnings are off")
+    cmd("boss on")
+    callbacks.DBM_TimerBegin("DBM_TimerBegin","active-bar","Tank Buster",10,nil,"next",nil)
+    assert(NS.TimerCount()==1,"DBM timer tracked when boss warnings are on")
+    cmd("health off")
+    assert(NS.TimerCount()==1,"toggling health must not wipe active DBM timers")
+    event("PLAYER_ENTERING_WORLD")
+    assert(NS.TimerCount()==0,"DBM timers cleared on world entry")
+    cmd("demo off")
+
+    -- Dungeon Exorcism? suppresses on the current target after an Invalid target cast error.
+    local oldInstance,oldGUID,oldType=GetInstanceInfo,UnitGUID,UnitCreatureType
+    GetInstanceInfo=function() return 'Scholomance','party',1,'Normal',5,0,false,289 end
+    UnitGUID=function() return marker end
+    UnitCreatureType=function() return marker,marker end
+    ProtPilotCharacterDB={profile='protection'}
+    fresh('PALADIN',{879,679})
+    cmd('exorcism dungeon on')
+    assert(textures[1].texture==879,'dungeon preference suggests Exorcism? on unknown target')
+    event('UNIT_SPELLCAST_FAILED','player','cast-bad',879)
+    event('UI_ERROR_MESSAGE',1,'Invalid target')
+    tick()
+    assert(textures[1].texture==679,'invalid-target error suppresses Exorcism? on current target')
+    event('PLAYER_TARGET_CHANGED');tick()
+    assert(textures[1].texture==879,'target change clears suppression')
+    GetInstanceInfo,UnitGUID,UnitCreatureType=oldInstance,oldGUID,oldType
+    event('PLAYER_ENTERING_WORLD')
 end

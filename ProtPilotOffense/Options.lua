@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Standalone settings window; no external UI library required.
-ProtPilotOptions={}
-local O=ProtPilotOptions
+local _, NS = ...
+local O = {}
+NS.Options = O
 local window,pages,refreshers
 local function text(parent,value,x,y,width)
     local f=parent:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
@@ -40,15 +41,17 @@ function O.Open(api)
         end
         local function cycle(parent,label,key,choices,x,y)
             text(parent,label,x,y,180)
+            local function list() return type(choices)=='function' and choices() or choices end
             local b
             b=button(parent,'',x+185,y+5,285,function()
+                local items=list()
                 local current=api.get(key);local nextIndex=1
-                for i,c in ipairs(choices) do if c[1]==current then nextIndex=i%#choices+1;break end end
-                api.set(key,choices[nextIndex][1])
+                for i,c in ipairs(items) do if c[1]==current then nextIndex=i%#items+1;break end end
+                if items[nextIndex] then api.set(key,items[nextIndex][1]) end
             end)
             refreshers[#refreshers+1]=function()
                 local label='Choose'
-                for _,c in ipairs(choices) do if c[1]==api.get(key) then label=c[2] end end
+                for _,c in ipairs(list()) do if c[1]==api.get(key) then label=c[2] end end
                 b:SetText(label)
             end
         end
@@ -101,7 +104,7 @@ function O.Open(api)
         text(p,'Disabling health recommendations also disables potions and self-heals.\nDispel cues and control breaks have separate switches.',0,-380)
         p=pages[3]
         cycle(p,'Combat mode','targetMode',{{'auto','Automatic enemy count'},{'single','Single target'},{'aoe','Force AoE (4+ targets)'}},0,0)
-        cycle(p,'Class profile','profile',api.profileChoices(),0,-40)
+        cycle(p,'Class profile','profile',api.profileChoices,0,-40)
         check(p,'Recommend offensive cooldowns','cooldowns',0,-76)
         cycle(p,'Paladin seal','seal',{{'auto','Auto (solo/group)'},{'fury','Fury (tank)'},{'righteousness','Righteousness'},{'manual','Choose manually'}},0,-120)
         cycle(p,'Paladin aura','aura',{{'auto','Automatic'},{'devotion','Devotion'},{'retribution','Retribution'},{'manual','Choose manually'}},0,-160)
@@ -121,9 +124,10 @@ end
 
 -- Registered lazily after player data is ready; works with modern and legacy menus.
 function O.Register(api)
-    if O.registered or not api then return end
+    if O.registered or O.attempted or not api then return end
     if not (Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory)
         and type(InterfaceOptions_AddCategory)~='function' then return end
+    O.attempted=true
     local panel=O.panel
     if not panel then
         panel=CreateFrame('Frame','TankPilotSettingsPanel',UIParent);O.panel=panel

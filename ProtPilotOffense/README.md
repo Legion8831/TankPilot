@@ -1,3 +1,13 @@
+# Rotation Pilot 0.9.3
+
+## 0.9.3 memory, raid-event, and structure fixes
+
+- Migrated all addon modules to WoW's private `(addonName, NS)` namespace so internal tables do not pollute `_G`, and synced TOC metadata headers.
+- Scoped `UNIT_AURA` and `UNIT_SPELLCAST_*` to `"player"` and `"target"` via `RegisterUnitEvent` with burst throttling so raid-wide casts no longer trigger synchronous `update()` storms.
+- Fixed unbounded session growth in target-GUID debuff caches (`targetEffects`, `pendingEffects`), DBM `timers` (ignored when boss warnings are off, expired if left paused, cleared on world entry, and preserved when toggling `/rpilot health`), and health-curve `bandCache` on threshold updates.
+- Eliminated per-tick table and closure allocations across `Profiles.lua`, `Offense.lua`, `Survival.lua`, `DispelCue.lua`, and `Targets.lua`, and snapshotted cooldowns once per forecast pass.
+- Added `ADDON_LOADED` SavedVariables initialization safety, dynamic profile choice refresh in Options, single-attempt Settings registration, and invalid-target suppression for dungeon `Exorcism?` suggestions on `"Invalid target"` errors until target change.
+
 # Rotation Pilot 0.9.2
 
 ## 0.9.1 stability fixes

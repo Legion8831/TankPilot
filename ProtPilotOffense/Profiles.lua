@@ -1,9 +1,14 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Forever priority adapter. Data derived from JustAC/MythicSim; see THIRD_PARTY.md.
-local D=ProtPilotCatalog
+local _, NS = ...
+local D = NS and NS.Catalog
 if not (D and D.trees and D.chains and D.classSpells) then return end
-ProtPilotProfiles={}
-local P=ProtPilotProfiles
+local P = {}
+NS.Profiles = P
+local function logDiag(key,value)
+    local S=NS.Survival
+    if S and type(S.Log)=='function' then pcall(S.Log,key,value) end
+end
 local function plain(v)
     if issecretvalue and issecretvalue(v) then return nil end
     if type(v)=='table' and issecrettable and issecrettable(v) then return nil end
@@ -17,7 +22,7 @@ end
 local selectedEffects={}
 local selectionSerial=0
 local selectedType
-local holyCreature, confirmedExorcism, pendingCast
+local holyCreature, confirmedExorcism, rejectedExorcism, pendingCast
 local macroExpires, sentExpires, sentGUID
 local rejectInferenceUntil
 local nextTooltipCheck=0
@@ -122,11 +127,18 @@ function P.ArmTargetExorcism()
     rejectInferenceUntil=nil
     if read(UnitCanAttack,'player','target')==true then
         macroExpires=GetTime()+1
-        ProtPilotSurvival.Log('Exorcism learning','target macro armed')
+        logDiag('Exorcism learning','target macro armed')
     end
 end
 function P.CancelTargetExorcism()
     macroExpires,pendingCast,sentExpires,sentGUID=nil,nil,nil,nil
+end
+function P.RejectExorcismTarget()
+    if not rejectedExorcism then
+        rejectedExorcism=true
+        confirmedExorcism=nil
+        logDiag('Exorcism','suppressed on current target after invalid-target error')
+    end
 end
 function P.ExorcismSent(destination,castGUID)
     pendingCast=nil
@@ -153,35 +165,36 @@ function P.ExorcismSucceeded(castGUID)
     if sentExpires and GetTime()<=sentExpires and (not sentGUID or not guid or sentGUID==guid) then pairedTarget=true end
     local matchedCast=pendingCast and plain(castGUID)==pendingCast
     P.CancelTargetExorcism()
+    rejectedExorcism=nil
     if pairedTarget or matchedCast then
         local unrestricted=unlimitedExorcism()
         if unrestricted==false then
-            ProtPilotSurvival.Log('Exorcism learning',P.MarkExorcism(true))
+            logDiag('Exorcism learning',P.MarkExorcism(true))
         elseif unrestricted==nil then
             confirmedExorcism=true
-            ProtPilotSurvival.Log('Exorcism learning','confirmed for current target')
+            logDiag('Exorcism learning','confirmed for current target')
         else
-            ProtPilotSurvival.Log('Exorcism learning','target restriction unknown or unrestricted')
+            logDiag('Exorcism learning','target restriction unknown or unrestricted')
         end
     elseif (not rejectInferenceUntil or GetTime()>rejectInferenceUntil)
         and read(UnitCanAttack,'player','target')==true and read(UnitIsDeadOrGhost,'target')~=true then
         -- Destination can be hidden even for a successful @target cast. Keep
         -- this inference on the selection only, never in the saved NPC table.
         confirmedExorcism=true
-        ProtPilotSurvival.Log('Exorcism learning','successful cast counted for selected target')
+        logDiag('Exorcism learning','successful cast counted for selected target')
     else
-        ProtPilotSurvival.Log('Exorcism learning','no stable attackable target for successful cast')
+        logDiag('Exorcism learning','no stable attackable target for successful cast')
     end
 end
 function P.ClearTarget()
     selectionSerial=selectionSerial+1
     selectedEffects={}
     selectedType=nil
-    if confirmedExorcism then ProtPilotSurvival.Log('Exorcism learning','current target confirmation cleared on target change or world entry') end
+    if confirmedExorcism then logDiag('Exorcism learning','current target confirmation cleared on target change or world entry') end
     rejectInferenceUntil=GetTime()+1
     if sentExpires or pendingCast or macroExpires then rejectInferenceUntil=GetTime()+8 end
     P.CancelTargetExorcism()
-    holyCreature,confirmedExorcism=nil,nil
+    holyCreature,confirmedExorcism,rejectedExorcism=nil,nil,nil
     targetName=nil
     nextTooltipCheck,targetSource,tooltipStatus=0,nil,nil
 end
@@ -324,6 +337,7 @@ function P.ObserveHolyTarget()
 end
 function P.ValidHolyTarget(baseID)
     if baseID==879 and unlimitedExorcism()==true then return true,'unrestricted Exorcism' end
+    if baseID==879 and rejectedExorcism then return false,'suppressed on current target' end
     local observed,source=P.ObserveHolyTarget()
     if observed~=nil then return observed,source end
     if baseID==879 then
@@ -448,13 +462,21 @@ local selfEffects={[6673]=true,[5171]=true,[20154]=true,[20375]=true,[1311649]=t
  [15473]=true,[768]=true,[24858]=true,[11426]=true}
 local recentEffects,pendingEffects={},{}
 local nextEffectCleanup=0
-function P.ExpireEffects()
+function P.ExpireEffects(clearTargets)
     local now=GetTime()
-    if now<nextEffectCleanup then return end
+    if not clearTargets and now<nextEffectCleanup then return end
     nextEffectCleanup=now+30
     for key,expiry in pairs(recentEffects) do
-        if expiry<=now then recentEffects[key]=nil end
+        if expiry<=now or (clearTargets and key:sub(1,7)~='player:') then recentEffects[key]=nil end
     end
+    for id,sent in pairs(pendingEffects) do
+        if clearTargets or now-sent.time>=15 then pendingEffects[id]=nil end
+    end
+end
+function P.RecentEffectCount()
+    local n=0
+    for _ in pairs(recentEffects) do n=n+1 end
+    return n
 end
 function P.EffectSent(id,destination,guid)
     id=P.Base(id)
@@ -489,13 +511,15 @@ local function compare(v,op,n)
 end
 local function invert(v,neg) if v==nil then return nil end;if neg then return not v end;return v end
 local function resolve(ctx,id)
-    local chain=D.chains[id] or {id}
+    local chain=D.chains[id]
+    if not chain then return ctx.byID[id] end
     for i=#chain,1,-1 do if ctx.byID[chain[i]] then return ctx.byID[chain[i]] end end
 end
 local gate
 local function gates(list,ctx,m,any,fallbackID)
+    if not list then return not any end
     local unknown=false
-    for _,g in ipairs(list or {}) do
+    for _,g in ipairs(list) do
         local v=gate(g,ctx,m,fallbackID)
         if any and v==true then return true end
         if not any and v==false then return false end
@@ -504,6 +528,7 @@ local function gates(list,ctx,m,any,fallbackID)
     if unknown then return nil end
     return not any
 end
+local auraProbe={id=0,name=nil}
 local function auraState(ctx,id,unit,m)
     local key=unit..':'..id
     if m.consumed and m.consumed[key] then return false,0,0 end
@@ -511,7 +536,12 @@ local function auraState(ctx,id,unit,m)
         local remaining=m.applied[key]-m.time
         return remaining>0,math.max(0,remaining),remaining>0 and 1 or 0
     end
-    local spell=resolve(ctx,id) or {id=id,name=read(C_Spell.GetSpellName,id)}
+    local spell=resolve(ctx,id)
+    if not spell then
+        auraProbe.id=id
+        auraProbe.name=read(C_Spell and C_Spell.GetSpellName,id)
+        spell=auraProbe
+    end
     local present,expiration,stacks=ctx.aura(spell,unit)
     local remaining=expiration and (expiration==0 and math.huge or expiration-GetTime()-m.time)
     if present==false then return false,0,0 end
@@ -632,6 +662,32 @@ function P.Context(ctx)
     end
     return ctx
 end
+-- Verified zero-CD fillers that may repeat across forecast slots.
+local fillers={[133]=true,[116]=true,[401502]=true,[400574]=true,[686]=true,[1316697]=true,
+    [585]=true,[15407]=true,[5176]=true,[2912]=true,[403]=true,[1752]=true,[53]=true,
+    [399956]=true,[16511]=true,[1082]=true,[5221]=true,[1449]=true}
+-- Additional cooldowns omitted by the source simulator's automatic cooldown manager.
+local bonusCooldowns={
+    HUNTER={{id=19574,gates={}},{id=3045,gates={}}},
+    ROGUE={{id=13877,gates={{t='targets',op='>=',n=2}}}},
+    SHAMAN={{id=16166,gates={}}},
+    WARRIOR={{id=12328,gates={{t='power',res='rage',op='>=',n=40}}}},
+}
+local arcaneCooldowns={{id=12042,gates={{t='power',res='mana',op='>=',n=40,ispct=true}}}}
+local shadowformEntry={id=15473,gates={{t='buff',id=15473,neg=true}}}
+local moonkinEntry={id=24858,gates={{t='buff',id=24858,neg=true}}}
+local sealRighteousnessEntry={id=20154,gates={{t='buff',id=20154,neg=true}}}
+-- Learned leveling fillers when a level-cap APL assumes unavailable spells/talents.
+local fallbackEntries={
+    MAGE={{id=133,gates={}},{id=116,gates={}}},
+    WARLOCK={{id=686,gates={}}},
+    PRIEST={{id=585,gates={}}},
+    SHAMAN={{id=403,gates={}}},
+    ROGUE={{id=1752,gates={}}},
+}
+local balanceFallback={{id=5176,gates={}}}
+local hunterRangedFallback={{id=3044,gates={}}}
+local hunterSurvivalFallback={{id=2973,gates={}},{id=3044,gates={}}}
 local function candidate(ctx,m,e)
     local spell=resolve(ctx,e.id);if not spell then return end
     local id=P.Base(spell.id)
@@ -639,9 +695,6 @@ local function candidate(ctx,m,e)
     if P.burst[id] and not ctx.settings.cooldowns then return end
     if (id==8042 or id==8050 or id==8056) and m.shockUntil and m.shockUntil>m.time then return end
     -- Never repeat an unknown cooldown in the same forecast. Verified zero-CD fillers can repeat.
-    local fillers={[133]=true,[116]=true,[401502]=true,[400574]=true,[686]=true,[1316697]=true,
-        [585]=true,[15407]=true,[5176]=true,[2912]=true,[403]=true,[1752]=true,[53]=true,
-        [399956]=true,[16511]=true,[1082]=true,[5221]=true,[1449]=true}
     if m.used and m.used[id] and not fillers[id] and ctx.expectedCooldown(spell)==nil then return end
     if generators[id] and type(m.combo)=='number' and m.combo>=5 then return end
     if id==603 and not ctx.boss then return end
@@ -706,27 +759,29 @@ function P.Choose(ctx,m)
     local tree=D.trees[ctx.class..'_F'][ctx.key]
     local list=ctx.targets>=3 and (tree.aoe or tree.cleave or tree.st)
         or ctx.targets>=2 and (tree.cleave or tree.aoe or tree.st) or tree.st
-    -- Additional cooldowns omitted by the source simulator's automatic cooldown manager.
-    local cds={HUNTER={{id=19574,gates={}},{id=3045,gates={}}},
-        MAGE=ctx.key=='arcane' and {{id=12042,gates={{t='power',res='mana',op='>=',n=40,ispct=true}}}} or {},
-        ROGUE={{id=13877,gates={{t='targets',op='>=',n=2}}}},SHAMAN={{id=16166,gates={}}},
-        WARRIOR={{id=12328,gates={{t='power',res='rage',op='>=',n=40}}}}}
     if ctx.class=='PRIEST' and ctx.key=='shadow' then
-        local a=candidate(ctx,m,{id=15473,gates={{t='buff',id=15473,neg=true}}});if a then return a end
+        local a=candidate(ctx,m,shadowformEntry);if a then return a end
     elseif ctx.class=='DRUID' and ctx.key=='balance' then
-        local a=candidate(ctx,m,{id=24858,gates={{t='buff',id=24858,neg=true}}});if a then return a end
+        local a=candidate(ctx,m,moonkinEntry);if a then return a end
     end
     if InCombatLockdown() then
-        for _,e in ipairs(cds[ctx.class] or {}) do local a=candidate(ctx,m,e);if a then return a end end
+        local cds=ctx.class=='MAGE' and (ctx.key=='arcane' and arcaneCooldowns or nil) or bonusCooldowns[ctx.class]
+        if cds then
+            for _,e in ipairs(cds) do local a=candidate(ctx,m,e);if a then return a end end
+        end
     end
     if ctx.class=='PALADIN' and ctx.settings.seal=='righteousness' then
-        local a=candidate(ctx,m,{id=20154,gates={{t='buff',id=20154,neg=true}}});if a then return a end
+        local a=candidate(ctx,m,sealRighteousnessEntry);if a then return a end
     end
-    for _,e in ipairs(list or {}) do local a=candidate(ctx,m,e);if a then return a end end
-    -- Learned leveling fillers when a level-cap APL assumes unavailable spells/talents.
-    local fallback={MAGE={133,116},WARLOCK={686},PRIEST={585},DRUID=ctx.key=='balance' and {5176} or {},
-        HUNTER=ctx.key=='survival' and {2973,3044} or {3044},SHAMAN={403},ROGUE={1752}}
-    for _,id in ipairs(fallback[ctx.class] or {}) do local a=candidate(ctx,m,{id=id,gates={}});if a then return a end end
+    if list then
+        for _,e in ipairs(list) do local a=candidate(ctx,m,e);if a then return a end end
+    end
+    local fb=ctx.class=='DRUID' and (ctx.key=='balance' and balanceFallback or nil)
+        or ctx.class=='HUNTER' and (ctx.key=='survival' and hunterSurvivalFallback or hunterRangedFallback)
+        or fallbackEntries[ctx.class]
+    if fb then
+        for _,e in ipairs(fb) do local a=candidate(ctx,m,e);if a then return a end end
+    end
 end
 function P.Advance(m,action)
     local id=action.baseID or P.Base(action.spell.id)

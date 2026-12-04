@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Pilot adjustments to the supplied baseline, researched November 14, 2026.
 -- See README for sources and limitations. Conditions still require readable evidence.
-if not (ProtPilotCatalog and ProtPilotCatalog.trees) then return end
-local T=ProtPilotCatalog.trees
+local _, NS = ...
+if not (NS and NS.Catalog and NS.Catalog.trees) then return end
+local T = NS.Catalog.trees
 local function e(id,gates) return {id=id,gates=gates or {}} end
 local function missing(id) return {t='debuff',id=id,neg=true,refresh=true} end
 local function mana(n) return {t='power',res='mana',op='>=',n=n,ispct=true} end
