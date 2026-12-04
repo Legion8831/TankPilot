@@ -1,4 +1,4 @@
--- Rotation Pilot 0.9.5. All recommendations require a manual player action.
+-- Rotation Pilot 0.9.6. All recommendations require a manual player action.
 local addonName, NS = ...
 NS = NS or {}
 local spells, class, profile = {}, nil, nil
@@ -85,9 +85,13 @@ local function init()
         if settings.seal==nil or settings.seal=="righteousness" then settings.seal="auto" end
         settings.sealPolicyVersion=1
     end
-    local defaults={targetMode="auto", cooldowns=true, aoe=false, seal="auto", aura="auto", blessing="auto", offgcd=true,
+    local defaults={targetMode="auto", cooldowns=true, cooldownMode="all", aoe=false, seal="auto", aura="auto", blessing="auto", offgcd=true,
         locked=true, scale=1, showNames=true, showReason=true, showTitle=true, controlHints=true, health=true, dispelcue=true, potions=true, breaks=true, selfheal=true, visibility="auto", boss=true, reserve=30, mana=20, demo=false, rend=true}
     for k,v in pairs(defaults) do if settings[k]==nil then settings[k]=v end end
+    if settings.cooldownMode~="all" and settings.cooldownMode~="boss" and settings.cooldownMode~="off" then
+        settings.cooldownMode=settings.cooldowns and "all" or "off"
+    end
+    if not settings.cooldowns and settings.cooldownMode~="off" then settings.cooldownMode="off" end
     if type(settings.thresholds)~="table" then settings.thresholds={} end
     if type(settings.bossSpells)~="table" then settings.bossSpells={} end
     if type(ProtPilotOffenseBleedImmune)~="table" then ProtPilotOffenseBleedImmune={} end
@@ -976,11 +980,45 @@ local barButtons={"ActionButton","MultiBarBottomLeftButton","MultiBarBottomRight
 local bindingEvents={UPDATE_BINDINGS=true,ACTIONBAR_SLOT_CHANGED=true,ACTIONBAR_PAGE_CHANGED=true,
     UPDATE_BONUS_ACTIONBAR=true,UPDATE_OVERRIDE_ACTIONBAR=true,UPDATE_VEHICLE_ACTIONBAR=true,
     PLAYER_ENTERING_WORLD=true,UPDATE_SHAPESHIFT_FORM=true,UPDATE_MACROS=true,PLAYER_REGEN_ENABLED=true}
-local spellKeys,itemKeys
+local spellKeys,baseSpellKeys,itemKeys
+local function formatKey(key)
+    return key:gsub("SHIFT%-","S-"):gsub("CTRL%-","C-"):gsub("ALT%-","A-")
+        :gsub("MOUSEWHEELDOWN","MWD"):gsub("MOUSEWHEELUP","MWU")
+        :gsub("NUMPAD","N"):gsub("SPACE","Spc"):gsub("BUTTON","M")
+end
+local function recordSlotKey(slot,key)
+    if not (slot and type(key)=="string" and key~="") then return end
+    local kind,id=read(GetActionInfo,slot)
+    if kind=="macro" and type(id)=="number" then
+        id=read(GetMacroSpell,id)
+        kind="spell"
+    end
+    if type(id)~="number" then return end
+    local text=formatKey(key)
+    if kind=="item" then
+        if not itemKeys[id] then itemKeys[id]=text end
+    elseif kind=="spell" then
+        if not spellKeys[id] then spellKeys[id]=text end
+        local base=catalog and catalog.Base and catalog.Base(id) or id
+        if not baseSpellKeys[base] then baseSpellKeys[base]=text end
+    end
+end
+local function scanAddonBar(prefix,maxButtons)
+    if not _G[prefix.."1"] then return end
+    for i=1,maxButtons do
+        local button=_G[prefix..i]
+        if button then
+            local slot=number(button.action) or number(button._state_action)
+            local cmd=button.bindName or (type(button.config)=="table" and plain(button.config.keyBoundTarget)) or ("CLICK "..prefix..i..":LeftButton")
+            local key=slot and type(cmd)=="string" and read(GetBindingKey,cmd)
+            if type(key)=="string" then recordSlotKey(slot,key) end
+        end
+    end
+end
 local function bindingFor(spell)
     if not spell then return "" end
     if not spellKeys then
-        spellKeys,itemKeys={},{}
+        spellKeys,baseSpellKeys,itemKeys={},{},{}
         for bar,prefix in ipairs(barButtons) do
             local command=bar==1 and "ACTIONBUTTON" or "MULTIACTIONBAR"..(bar-1).."BUTTON"
             for index=1,12 do
@@ -988,20 +1026,21 @@ local function bindingFor(spell)
                 local slot=button and number(button.action)
                 local key=slot and read(GetBindingKey,command..index)
                 if type(key)=="string" and read(GetBindingAction,key,true)==command..index then
-                    local kind,id=read(GetActionInfo,slot)
-                    if kind=="macro" and type(id)=="number" then
-                        id=read(GetMacroSpell,id)
-                        kind="spell"
-                    end
-                    local keys=kind=="item" and itemKeys or kind=="spell" and spellKeys
-                    if keys and type(id)=="number" and not keys[id] then
-                        keys[id]=key:gsub("SHIFT%-","S-"):gsub("CTRL%-","C-"):gsub("ALT%-","A-"):gsub("BUTTON","M")
-                    end
+                    recordSlotKey(slot,key)
                 end
             end
         end
+        if _G.ElvUI_Bar1Button1 then
+            for bar=1,6 do scanAddonBar("ElvUI_Bar"..bar.."Button",12) end
+        end
+        scanAddonBar("BT4Button",120)
+        scanAddonBar("DominosActionButton",120)
     end
-    return (spell.item and itemKeys or spellKeys)[spell.id] or ""
+    if spell.item then return itemKeys[spell.id] or "" end
+    local direct=spellKeys[spell.id]
+    if direct then return direct end
+    local base=catalog and catalog.Base and catalog.Base(spell.id) or spell.id
+    return baseSpellKeys[base] or ""
 end
 local function keyOverlay(holder)
     local text=holder:CreateFontString(nil,"OVERLAY","NumberFontNormal")
@@ -1059,6 +1098,87 @@ offGCDHeading:SetText("OFF-GCD")
 local offGCDSlot={holder=offGCDHolder,icon=offGCDIcon,label=offGCDLabel,key=keyOverlay(offGCDHolder),heading=offGCDHeading}
 offGCDHolder:Hide()
 NS.OffGCDSlot=offGCDSlot
+-- Category border + cooldown sweep on NOW (created after healthSlots & offGCDSlot so core indices stay fixed).
+local nowBorders={}
+local function makeEdge(point1,point2,w,h)
+    local t=slots[1].holder:CreateTexture(nil,"OVERLAY")
+    t:SetColorTexture(.35,.35,.4,.65)
+    t:SetPoint(point1,slots[1].holder,point1,0,0)
+    t:SetPoint(point2,slots[1].holder,point2,0,0)
+    if w then t:SetWidth(w) end
+    if h then t:SetHeight(h) end
+    return t
+end
+nowBorders[1]=makeEdge("TOPLEFT","TOPRIGHT",nil,2)
+nowBorders[2]=makeEdge("BOTTOMLEFT","BOTTOMRIGHT",nil,2)
+nowBorders[3]=makeEdge("TOPLEFT","BOTTOMLEFT",2,nil)
+nowBorders[4]=makeEdge("TOPRIGHT","BOTTOMRIGHT",2,nil)
+local lastBorderCategory
+local borderColors={
+    survival={1,.2,.2,1},
+    interrupt={.2,.85,1,1},
+    burst={1,.82,.15,1},
+    range={.95,.35,.2,.9},
+    normal={.35,.35,.4,.65},
+}
+local function setNowBorder(category)
+    if lastBorderCategory==category then return end
+    lastBorderCategory=category
+    local c=borderColors[category] or borderColors.normal
+    for i=1,4 do nowBorders[i]:SetColorTexture(c[1],c[2],c[3],c[4]) end
+end
+NS.NowBorderCategory=function() return lastBorderCategory end
+local nowCooldown
+do
+    local ok,cdFrame=pcall(CreateFrame,"Cooldown",nil,slots[1].holder,"CooldownFrameTemplate")
+    if ok and cdFrame then
+        cdFrame:SetAllPoints(slots[1].holder)
+        if cdFrame.SetDrawEdge then cdFrame:SetDrawEdge(false) end
+        nowCooldown=cdFrame
+    end
+end
+local function updateNowCooldown(action)
+    if not nowCooldown or not nowCooldown.SetCooldown then return end
+    if not action or not action.spell or action.spell.item or action.outOfRange then
+        if nowCooldown.Clear then pcall(nowCooldown.Clear,nowCooldown) else pcall(nowCooldown.SetCooldown,nowCooldown,0,0) end
+        return
+    end
+    local cd=read(C_Spell and C_Spell.GetSpellCooldown,action.spell.id)
+    local start,duration=cd and number(cd.startTime),cd and number(cd.duration)
+    if not (start and duration and duration>0) then
+        local gcd=read(C_Spell and C_Spell.GetSpellCooldown,61304)
+        start,duration=gcd and number(gcd.startTime),gcd and number(gcd.duration)
+    end
+    if start and duration and duration>0 then
+        pcall(nowCooldown.SetCooldown,nowCooldown,start,duration)
+    elseif nowCooldown.Clear then
+        pcall(nowCooldown.Clear,nowCooldown)
+    else
+        pcall(nowCooldown.SetCooldown,nowCooldown,0,0)
+    end
+end
+local meleeRangeProbes={
+    WARRIOR={"slam","revenge","sunder","thunder","spell23881","spell12294","spell1680"},
+    PALADIN={"holyStrike","judgement","exorcism"},
+    DRUID={"primalBite","lacerate","swipe","spell5221","spell1082"},
+    ROGUE={"spell399956","spell16511","spell1752","spell53"},
+    SHAMAN={"spell17364","spell8050","spell8042"},
+    HUNTER={"spell2973","spell3044","spell19434"},
+}
+local function outOfRangeFallback()
+    local list=meleeRangeProbes[class]
+    if not list then return nil end
+    for _,family in ipairs(list) do
+        local spell=spells[family]
+        if spell and read(C_Spell and C_Spell.IsSpellInRange,spell.id,"target")==false
+            and read(C_Spell and C_Spell.IsSpellUsable,spell.id)==true then
+            local rem=cooldown(spell)
+            if rem and rem<=0 then
+                return {spell=spell,family=family,outOfRange=true,reason="Move into range for "..spell.name}
+            end
+        end
+    end
+end
 local offGCDModel={time=0,power=nil,cooldowns={},effects={}}
 local function offGCDAction(combat,target,urgent,queue)
     if not (isTank and settings.offgcd and combat and target and not urgent) then return nil end
@@ -1234,6 +1354,10 @@ local function update()
             end
         else queue={change} end
     end
+    if not queue[1] and combat and target and not urgent and not plan and not form then
+        local oor=outOfRangeFallback()
+        if oor then queue={oor} end
+    end
     lastQueue=queue
     if not queue[1] and combat and target then
         lastReason="Pool resources / wait for a readable usable ability"
@@ -1244,6 +1368,7 @@ local function update()
         slot.key:SetText(bindingFor(action and action.spell))
         slot.icon:SetTexture(action and action.spell.icon or 132337)
         local label=action and action.spell.name or (i==1 and "Wait" or "")
+        if action and action.outOfRange then label=label.."\n(range)" end
         if action and action.uncertainTarget then label=label.."?" end
         if action and (action.selfHeal or action.family=="layHands" or action.family=="holyLight" or action.family=="flashLight") then label=label.." (self)" end
         if action and action.delay and action.delay>.05 then
@@ -1251,7 +1376,28 @@ local function update()
         end
         slot.label:SetText(label)
         slot.holder:SetAlpha(i==1 and 1 or (action and .75 or .25))
+        if i==1 then
+            if action and action.outOfRange then
+                slot.icon:SetVertexColor(1,.35,.35)
+                if slot.icon.SetDesaturated then slot.icon:SetDesaturated(false) end
+            elseif action and action.delay and action.delay>.05 then
+                slot.icon:SetVertexColor(.72,.72,.72)
+                if slot.icon.SetDesaturated then slot.icon:SetDesaturated(true) end
+            else
+                slot.icon:SetVertexColor(1,1,1)
+                if slot.icon.SetDesaturated then slot.icon:SetDesaturated(false) end
+            end
+        end
     end
+    local first=queue[1]
+    local firstBase=first and first.spell and not first.spell.item and catalog.Base(first.spell.id)
+    local borderCat="normal"
+    if urgent or plan or preview then borderCat="survival"
+    elseif first and first.interrupt then borderCat="interrupt"
+    elseif first and first.outOfRange then borderCat="range"
+    elseif first and (first.procOverlay or first.family=="revenge" or first.family=="victoryRush" or (firstBase and catalog.burst[firstBase])) then borderCat="burst" end
+    setNowBorder(borderCat)
+    updateNowCooldown(first)
     local offAction=not form and offGCDAction(combat,target,urgent,queue)
     if offAction then
         offGCDSlot.key:SetText(bindingFor(offAction.spell))
@@ -1273,16 +1419,7 @@ local function update()
     elseif combat and not urgent and settings.health and survival.Below(.5)==nil then
         local ok,painted=pcall(paintHealthBands)
         if not ok or not painted then
-            local offAction=not form and offGCDAction(combat,target,urgent,queue)
-    if offAction then
-        offGCDSlot.key:SetText(bindingFor(offAction.spell))
-        offGCDSlot.icon:SetTexture(offAction.spell.icon)
-        offGCDSlot.label:SetText(offAction.spell.name)
-        offGCDSlot.holder:Show()
-    else
-        offGCDSlot.holder:Hide()
-    end
-    for _,slot in ipairs(healthSlots) do slot.holder:Hide() end
+            for _,slot in ipairs(healthSlots) do slot.holder:Hide() end
             slots[1].holder:SetAlpha(1)
             survival.healthStatus="visual fallback unavailable"
         end
@@ -1295,7 +1432,8 @@ local function update()
     local looseCount=(isTank and combat and targets and targets.loose) or 0
     if survival and looseCount>0 then survival.Log('loose mobs',tostring(looseCount)) end
     local looseSuffix=looseCount>0 and (" |cffff5555· "..looseCount.." LOOSE|r") or ""
-    title:SetText(profile.label..(settings.aoe and " · AoE" or " · Single").." ("..enemyCount..")"..looseSuffix.." · Now / Forecast")
+    local cdSuffix=settings.cooldownMode=="boss" and " · CD:Boss" or settings.cooldownMode=="off" and " · CD:Off" or ""
+    title:SetText(profile.label..(settings.aoe and " · AoE" or " · Single").." ("..enemyCount..")"..cdSuffix..looseSuffix.." · Now / Forecast")
     reason:SetText(lastReason)
     if urgent then reason:SetText(lastReason.."; forecast assumes this action succeeds") end
     if settings.visibility=="combat" and not combat and not unlocked and not preview then frame:Hide()
@@ -1319,6 +1457,12 @@ SettingsAPI={
         elseif key=="potionPercent" then settings.thresholds.potion=math.max(.05,math.min(.95,value/100)); clearBandCache()
         elseif key=="selfhealPercent" then settings.thresholds.selfheal=math.max(.05,math.min(.95,value/100)); clearBandCache()
         elseif key=="exorcismDungeon" then say(catalog.SetExorcismDungeon(value))
+        elseif key=="cooldownMode" then
+            settings.cooldownMode=(value=="boss" or value=="off") and value or "all"
+            settings.cooldowns=settings.cooldownMode~="off"
+        elseif key=="cooldowns" then
+            settings.cooldowns=value==true
+            settings.cooldownMode=settings.cooldowns and "all" or "off"
         elseif key=="profile" then
             if not ProtPilotCharacterDB then ProtPilotCharacterDB={} end
             ProtPilotCharacterDB.profile=value;needsScan=true
@@ -1505,7 +1649,10 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
     elseif command=="resetposition" then
         settings.position=nil;settings.scale=1;frame:ClearAllPoints();frame:SetPoint("CENTER",UIParent,"CENTER",0,-145)
     elseif command=="single" or command=="aoe" or command=="auto" then settings.targetMode=command; settings.aoe=command=="aoe"
-    elseif key=="cooldowns" and (value=="on" or value=="off") then settings.cooldowns=value=="on"
+    elseif key=="cooldowns" and (value=="on" or value=="all" or value=="boss" or value=="bosses" or value=="off") then
+        local mode=(value=="boss" or value=="bosses") and "boss" or value=="off" and "off" or "all"
+        settings.cooldownMode=mode
+        settings.cooldowns=mode~="off"
     elseif key=="profile" and catalog then
         for _,choice in ipairs(catalog.Choices(class)) do
             if choice[1]==value then ProtPilotCharacterDB.profile=value;needsScan=true end
@@ -1638,7 +1785,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
         say("Movement="..tostring(survival.movementStatus).." | Dispel cue="..tostring(survival.dispelStatus))
         say("Survival: health="..tostring(survival and survival.healthStatus).." control="..tostring(survival and survival.controlStatus))
         say("Potions="..tostring(settings.potions).." breaks="..tostring(settings.breaks).." selfheal="..tostring(settings.selfheal))
-        say((NS.VERSION or "0.9.5").." | "..(class or "unknown").." | "..lastReason)
+        say((NS.VERSION or "0.9.6").." | "..(class or "unknown").." | "..lastReason)
         say("Seal="..settings.seal.." | health="..tostring(settings.health).." | DBM="..tostring(DBM~=nil)
             .." | demo="..tostring(settings.demo))
         for family,spell in pairs(spells) do
@@ -1646,7 +1793,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
             say(family.." ("..spell.id..") usable="..tostring(ok).." cooldown="..tostring(cooldown(spell)))
         end
     else
-        say("/rpilot auto | single | aoe | move | lock | status | report; profile NAME; cooldowns on|off")
+        say("/rpilot auto | single | aoe | move | lock | status | report; profile NAME; cooldowns all|boss|off")
         say("/rpilot seal righteousness|fury|auto|manual; aura auto|devotion|retribution|manual")
         say("/rpilot blessing auto|kings|might|manual; health on|off; demo on|off; boss on|off")
         say("/rpilot threshold DEFENSIVE|potion|selfheal PERCENT; potions|breaks|selfheal on|off; visibility auto|always|combat")
@@ -1657,3 +1804,26 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
     update()
 end
 frame:Hide()
+
+-- Native WoW Keybindings (Bindings.xml) for mid-fight cooldown and target-mode toggles.
+BINDING_HEADER_ROTATIONPILOT="Rotation Pilot"
+BINDING_NAME_ROTATIONPILOT_TOGGLE_COOLDOWNS="Cycle Offensive Cooldowns (All / Bosses / Off)"
+BINDING_NAME_ROTATIONPILOT_CYCLE_MODE="Cycle Combat Mode (Auto / Single / AoE)"
+function RotationPilot_ToggleCooldowns()
+    if not settings then init() end
+    local nextMode=settings.cooldownMode=="all" and "boss" or settings.cooldownMode=="boss" and "off" or "all"
+    settings.cooldownMode=nextMode
+    settings.cooldowns=nextMode~="off"
+    if options and options.Refresh then options.Refresh() end
+    say("Offensive cooldowns: "..(nextMode=="all" and "All enemies" or nextMode=="boss" and "Bosses only" or "Off"))
+    update()
+end
+function RotationPilot_CycleTargetMode()
+    if not settings then init() end
+    local nextMode=settings.targetMode=="auto" and "single" or settings.targetMode=="single" and "aoe" or "auto"
+    settings.targetMode=nextMode
+    settings.aoe=nextMode=="aoe"
+    if options and options.Refresh then options.Refresh() end
+    say("Combat mode: "..nextMode)
+    update()
+end

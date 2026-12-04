@@ -696,11 +696,24 @@ local function hasAnyPaladinSeal(ctx,m)
     end
     return false
 end
+-- Spells where Blizzard's own action-bar proc glow confirms an otherwise secret proc gate.
+local procOverlaySpells={[11366]=true,[1312002]=true,[5143]=true,[403]=true,[2912]=true,[686]=true,[421]=true,[408341]=true}
+local function isProcOverlayed(spellID)
+    local fn=(C_SpellActivationOverlay and C_SpellActivationOverlay.IsSpellOverlayed) or IsSpellOverlayed
+    return read(fn,spellID)==true
+end
+local function burstAllowed(ctx)
+    local mode=ctx.settings.cooldownMode
+    if mode=="off" or not ctx.settings.cooldowns then return false end
+    if mode=="boss" and not ctx.boss then return false end
+    if ctx.dyingTrash then return false end
+    return true
+end
 local function candidate(ctx,m,e)
     local spell=resolve(ctx,e.id);if not spell then return end
     local id=P.Base(spell.id)
     if not situational(ctx,m,id,spell) then return end
-    if P.burst[id] and not ctx.settings.cooldowns then return end
+    if P.burst[id] and not burstAllowed(ctx) then return end
     if (id==8042 or id==8050 or id==8056) and m.shockUntil and m.shockUntil>m.time then return end
     -- Never repeat an unknown cooldown in the same forecast. Verified zero-CD fillers can repeat.
     if m.used and m.used[id] and not fillers[id] and ctx.expectedCooldown(spell)==nil then return end
@@ -751,15 +764,18 @@ local function candidate(ctx,m,e)
     if finishers[id] and (type(m.combo)~='number' or m.combo<1) then return end
     if (id==78 or id==845) and (m.swingQueued or type(m.power)~='number' or m.power<ctx.settings.reserve+15) then return end
     local allowed=gates(e.gates,ctx,m,false)
-    local inferred=allowed==nil and inPartyDungeon and gates(e.gates,ctx,m,false,id)==true
-    if allowed~=true and not inferred then return end
+    local procOverlay=allowed==nil and m.time==0 and procOverlaySpells[id] and isProcOverlayed(spell.id)
+    local inferred=not procOverlay and allowed==nil and inPartyDungeon and gates(e.gates,ctx,m,false,id)==true
+    if allowed~=true and not procOverlay and not inferred then return end
     if m.time>0 and e.delegated and not fillers[id] then return end
     if not ctx.usable(spell,m,P.burst[id] or selfEffects[id]) then return end
     local info=read(C_Spell.GetSpellInfo,spell.id)
     local castMS=info and plain(info.castTime)
     if type(castMS)=='number' and castMS>0 and ctx.stationary()==false then return end
-    return {spell=spell,family=spell.family,baseID=id,catalogEntry=e,uncertainTarget=inferred,
-        reason=inferred and (id==5308 and 'Execute usable with hidden target health' or 'Estimated debuff upkeep') or P.burst[id] and 'Offensive cooldown' or 'Damage priority: '..spell.name}
+    return {spell=spell,family=spell.family,baseID=id,catalogEntry=e,uncertainTarget=inferred,procOverlay=procOverlay,
+        reason=procOverlay and ('Proc active: '..spell.name)
+            or inferred and (id==5308 and 'Execute usable with hidden target health' or 'Estimated debuff upkeep')
+            or P.burst[id] and 'Offensive cooldown' or 'Damage priority: '..spell.name}
 end
 function P.Choose(ctx,m)
     m.combo=m.combo or read(GetComboPoints,'player','target') or read(UnitPower,'player',4)

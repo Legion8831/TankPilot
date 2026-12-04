@@ -1,3 +1,14 @@
+# Rotation Pilot 0.9.6
+
+## 0.9.6 Competitive DPS & UX upgrades
+
+- **Native WoW Keybindings (`Bindings.xml`):** Bind keys directly in WoW's Keybindings menu under **AddOns > Rotation Pilot** to cycle offensive cooldowns (`All` / `Bosses only` / `Off`) and combat mode (`Auto` / `Single` / `AoE`) mid-fight, with `· CD:Boss` / `· CD:Off` shown in the title bar.
+- **Smart burst-cooldown modes:** Added `Bosses only` mode (`/rpilot cooldowns boss` or under **Rotation**) and automatic dying-trash suppression so long burst CDs aren't wasted on low-HP normal mobs.
+- **Secret-safe proc fallback:** When player aura tables are secret in combat, proc-driven spells (Pyroblast, Ice Lance, Arcane Missiles, Maelstrom Lightning Bolt, Eclipse Starfire, Nightfall Shadow Bolt, Clearcasting Chain Lightning/Fire Nova) check `C_SpellActivationOverlay.IsSpellOverlayed` so procs still surface.
+- **Peripheral-vision `NOW` readability:** Added a color-coded category border (red = survival/defensive, cyan = interrupt, gold = burst/proc/reactive, red-orange = out of range, neutral = rotation), a live cooldown sweep (`CooldownFrameTemplate`), and subtle dimming when `NOW` is waiting on a cooldown/GCD (`delay > 0.05s`).
+- **Smarter keybind discovery:** Matches both exact rank IDs and base spell families (so macros and downranked buttons still show hotkeys), formats mousewheel/numpad/space keys compactly, and scans ElvUI, Bartender4, and Dominos action bars when present.
+- **Out-of-range visual cue:** When melee abilities are ready and off cooldown but out of range, `NOW` tints the ready ability red with `(range)` instead of falling back to a blank `Wait`.
+
 # Rotation Pilot 0.9.5
 
 ## 0.9.5 Tanking upgrades

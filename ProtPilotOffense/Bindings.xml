@@ -1,0 +1,8 @@
+<Bindings>
+    <Binding name="ROTATIONPILOT_TOGGLE_COOLDOWNS" header="ROTATIONPILOT" category="ADDONS">
+        RotationPilot_ToggleCooldowns()
+    </Binding>
+    <Binding name="ROTATIONPILOT_CYCLE_MODE" category="ADDONS">
+        RotationPilot_CycleTargetMode()
+    </Binding>
+</Bindings>

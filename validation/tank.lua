@@ -1300,3 +1300,90 @@ do
     IsInGroup,UnitThreatSituation,UnitIsUnit,UnitCastingInfo=oldGroup,oldThreat,oldIsUnit,oldCasting
     UnitGroupRolesAssigned,UnitExists=oldRole,oldExists
 end
+
+-- 0.9.6 regressions: keybind toggles, boss-only & dying-trash burst CDs, proc overlay fallback,
+-- category borders, base-ID/addon-bar keybinds, and out-of-range visual cue.
+do
+    local oldClassif,oldHP,oldHPMax=UnitClassification,UnitHealth,UnitHealthMax
+    local oldSecrets,oldAuras,oldRange=C_Secrets,C_UnitAuras,C_Spell.IsSpellInRange
+    local oldOverlay,oldCast=C_SpellActivationOverlay,UnitCastingInfo
+    local oldKey,oldAct,oldInfo=GetBindingKey,GetBindingAction,GetActionInfo
+
+    -- 1. Keybind toggle helpers cycle cooldownMode and targetMode cleanly.
+    cmd('cooldowns all');cmd('auto')
+    assert(ProtPilotOffenseDB.cooldownMode=='all' and ProtPilotOffenseDB.cooldowns==true)
+    RotationPilot_ToggleCooldowns()
+    assert(ProtPilotOffenseDB.cooldownMode=='boss' and ProtPilotOffenseDB.cooldowns==true,'toggle all -> boss')
+    RotationPilot_ToggleCooldowns()
+    assert(ProtPilotOffenseDB.cooldownMode=='off' and ProtPilotOffenseDB.cooldowns==false,'toggle boss -> off')
+    RotationPilot_ToggleCooldowns()
+    assert(ProtPilotOffenseDB.cooldownMode=='all' and ProtPilotOffenseDB.cooldowns==true,'toggle off -> all')
+    RotationPilot_CycleTargetMode();assert(ProtPilotOffenseDB.targetMode=='single')
+    RotationPilot_CycleTargetMode();assert(ProtPilotOffenseDB.targetMode=='aoe')
+    RotationPilot_CycleTargetMode();assert(ProtPilotOffenseDB.targetMode=='auto')
+
+    -- 2. Bosses-only cooldown mode & dying-trash suppression for burst CDs.
+    UnitCastingInfo=nil
+    C_Spell.IsSpellInRange=function() return true end
+    UnitClassification=function() return 'normal' end
+    UnitHealth=function() return 100 end; UnitHealthMax=function() return 100 end
+    ProtPilotCharacterDB={profile='beast_mastery'};power=100;cmd('single');cmd('cooldowns boss')
+    fresh('HUNTER',{3045,3044})
+    assert(textures[1].texture==3044,'boss-only cooldown mode holds Rapid Fire on normal mobs')
+    UnitClassification=function() return 'worldboss' end; tick()
+    assert(textures[1].texture==3045 and NS.NowBorderCategory()=='burst','boss-only cooldown mode fires Rapid Fire on bosses with burst border')
+    UnitClassification=function() return 'normal' end
+    UnitHealth=function(u) return u=='target' and 15 or 100 end
+    cmd('cooldowns all'); tick()
+    assert(textures[1].texture==3044,'dying normal trash suppresses 5-min burst cooldown even in all mode')
+    cmd('cooldowns off')
+
+    -- 3. Secret-safe proc fallback via C_SpellActivationOverlay.IsSpellOverlayed.
+    C_Secrets={ShouldSpellAuraBeSecret=function() return true end}
+    C_UnitAuras=nil
+    UnitHealth=function() return 100 end
+    local overlayOn=false
+    C_SpellActivationOverlay={IsSpellOverlayed=function(id) return overlayOn and id==1312002 end}
+    ProtPilotCharacterDB={profile='frost'};power=100
+    fresh('MAGE',{1312002,116})
+    assert(textures[1].texture==116 and NS.NowBorderCategory()=='normal','secret proc stays skipped when not overlayed')
+    overlayOn=true; tick()
+    assert(textures[1].texture==1312002 and NS.NowBorderCategory()=='burst','overlay proc glow surfaces Ice Lance with burst border')
+    C_SpellActivationOverlay=oldOverlay
+
+    -- 4. Smarter keybind discovery: base-ID fallback for downranked/macro bars + Bartender4 bar scan.
+    ActionButton5={action=5}
+    BT4Button1={action=73}
+    GetBindingKey=function(c)
+        if c=='ACTIONBUTTON5' then return 'SHIFT-MOUSEWHEELDOWN' end
+        if c=='CLICK BT4Button1:LeftButton' then return 'CTRL-SPACE' end
+    end
+    GetBindingAction=function(k) if k=='SHIFT-MOUSEWHEELDOWN' then return 'ACTIONBUTTON5' end end
+    GetActionInfo=function(slot)
+        if slot==5 then return 'spell',3044 end -- rank 1 Arcane Shot on Blizzard bar
+        if slot==73 then return 'spell',23922 end -- Shield Slam on BT4 bar
+    end
+    ProtPilotCharacterDB={profile='marksmanship'};power=100
+    fresh('HUNTER',{3044,14281}) -- rank 2 Arcane Shot selected
+    event('UPDATE_BINDINGS')
+    assert(hotkeys[1].text=='S-MWD','base spell ID fallback matches rank 1 bar slot for rank 2 spell: '..tostring(hotkeys[1].text))
+    ProtPilotCharacterDB={profile='protection'};power=100
+    fresh('WARRIOR',{23922})
+    event('UPDATE_BINDINGS')
+    assert(hotkeys[1].text=='C-Spc','Bartender4 bar button keybind discovered: '..tostring(hotkeys[1].text))
+    BT4Button1=nil
+
+    -- 5. Out-of-range cue tints ready melee spell instead of blank Wait, and interrupt border uses cyan.
+    C_Spell.IsSpellInRange=function() return false end
+    tick()
+    assert(textures[1].texture==23922 and NS.NowBorderCategory()=='range','out-of-range fallback surfaces ready melee spell with range border')
+    C_Spell.IsSpellInRange=function() return true end
+    UnitCastingInfo=function(u) if u=='target' then return 'Heal',nil,nil,clock*1000,(clock+2)*1000,nil,nil,false end end
+    fresh('WARRIOR',{6552,23922})
+    assert(textures[1].texture==6552 and NS.NowBorderCategory()=='interrupt','interrupt surfaces with cyan interrupt border')
+
+    UnitClassification,UnitHealth,UnitHealthMax=oldClassif,oldHP,oldHPMax
+    C_Secrets,C_UnitAuras,C_Spell.IsSpellInRange=oldSecrets,oldAuras,oldRange
+    UnitCastingInfo=oldCast
+    GetBindingKey,GetBindingAction,GetActionInfo=oldKey,oldAct,oldInfo
+end
