@@ -1132,3 +1132,87 @@ do
     GetInstanceInfo,UnitGUID,UnitCreatureType=oldInstance,oldGUID,oldType
     event('PLAYER_ENTERING_WORLD')
 end
+
+-- 0.9.4 regressions: Forever priority list fixes.
+do
+    -- 1. Arms Warrior: Heroic Strike gate is reachable (<= 100) and tank Thunder Clap/Demo Shout removed from DPS lists.
+    for _,item in ipairs(ProtPilotCatalog.trees.WARRIOR_F.arms.st) do
+        if item.id==78 then
+            for _,g in ipairs(item.gates or {}) do
+                if g.t=='power' and g.res=='rage' then assert(g.n<=100,'Arms Heroic Strike rage gate must be reachable') end
+            end
+        end
+    end
+    for _,list in ipairs({ProtPilotCatalog.trees.WARRIOR_F.arms.cleave,ProtPilotCatalog.trees.WARRIOR_F.arms.aoe,ProtPilotCatalog.trees.WARRIOR_F.fury.aoe}) do
+        for _,item in ipairs(list) do
+            assert(item.id~=6343 and item.id~=1160,'DPS Warrior AoE/Cleave must not prioritize Thunder Clap or Demo Shout')
+        end
+    end
+    ProtPilotCharacterDB={profile='fury'};power=100;cmd('aoe')
+    fresh('WARRIOR',{6343,1160,1680,23881})
+    assert(textures[1].texture==1680,'Fury AoE leads with Whirlwind, not Thunder Clap')
+    cmd('single')
+
+    -- 2. DPS Paladins (Ret/Holy) can Judge with manual Seal of Wisdom or Light active.
+    local oldSecrets,oldAuras=C_Secrets,C_UnitAuras
+    C_Secrets={ShouldSpellAuraBeSecret=function() return false end}
+    C_UnitAuras={GetPlayerAuraBySpellID=function(id) return auraMap['player:'..id] end}
+    ProtPilotCharacterDB={profile='retribution'};power=100
+    cmd('seal manual')
+    fresh('PALADIN',{20166,20271,679})
+    auraMap={['player:20166']={expirationTime=clock+25}}
+    tick()
+    assert(textures[1].texture==20271,'Retribution Judgement recognizes Seal of Wisdom')
+    cmd('seal auto');auraMap={};C_Secrets,C_UnitAuras=oldSecrets,oldAuras
+
+    -- 3. Subtlety Rogue: stealth openers precede SnD, Rupture requires 4+ CP, Hemorrhage beats Sinister Strike below 60 energy.
+    local sub=ProtPilotCatalog.trees.ROGUE_F.subtlety.st
+    local idxCheap,idxSnD
+    for i,item in ipairs(sub) do
+        if item.id==1833 then idxCheap=i end
+        if item.id==5171 then idxSnD=i end
+    end
+    assert(idxCheap and idxSnD and idxCheap<idxSnD,'Subtlety stealth openers must precede Slice and Dice')
+    local oldStealth=IsStealthed
+    IsStealthed=function() return false end
+    ProtPilotCharacterDB={profile='subtlety'};combo=1;power=40
+    fresh('ROGUE',{1943,16511,1752})
+    assert(textures[1].texture==16511,'Subtlety chooses Hemorrhage over 1-CP Rupture and Sinister Strike at 40 energy')
+    IsStealthed=oldStealth
+
+    -- 4. Holy Fire (14914) and Death Mark (1316709) have effectDurations for dungeon upkeep & forecast.
+    local oldInstance=GetInstanceInfo
+    GetInstanceInfo=function() return 'Test','party',1,'Normal',5,0,false,99101 end
+    event('PLAYER_ENTERING_WORLD')
+    local ctx={byID={},aura=function() return nil end}
+    for _,id in ipairs({14914,1316709}) do
+        ProtPilotProfiles.ClearTarget()
+        assert(ProtPilotProfiles.Gate({t='debuff',id=id,neg=true,refresh=true},ctx,{time=0},id)==true,'dungeon upkeep fallback for '..id)
+        ProtPilotProfiles.RecordCast(id)
+        assert(ProtPilotProfiles.Gate({t='debuff',id=id,neg=true,refresh=true},ctx,{time=0},id)==false,'recent cast suppresses repeat for '..id)
+    end
+    GetInstanceInfo=oldInstance
+    event('PLAYER_ENTERING_WORLD')
+
+    -- 5. Marksmanship Summon Hawk has no unsupported swing gate; Fire AoE keeps Evocation & Shoot; Ele cleave casts Chain Lightning without Clearcasting.
+    ProtPilotCharacterDB={profile='marksmanship'};power=100;cmd('single')
+    fresh('HUNTER',{1293241})
+    assert(textures[1].texture==1293241,'Marksmanship can recommend Summon Hawk')
+    local fireAoE=ProtPilotCatalog.trees.MAGE_F.fire.aoe
+    local hasEvoc,hasShoot=false,false
+    for _,item in ipairs(fireAoE) do
+        if item.id==12051 then hasEvoc=true end
+        if item.id==5019 then hasShoot=true end
+    end
+    assert(hasEvoc and hasShoot,'Fire AoE keeps Evocation and Shoot fallback')
+    ProtPilotCharacterDB={profile='elemental'};power=100
+    local oldExists,oldThreat,oldIsUnit=UnitExists,UnitThreatSituation,UnitIsUnit
+    UnitExists=function(u) return u=='target' or u=='nameplate1' or u=='nameplate2' end
+    UnitThreatSituation=function() return 1 end
+    UnitIsUnit=function(a,b) return a==b or (a=='nameplate1' and b=='target') end
+    cmd('auto');clock=clock+10
+    fresh('SHAMAN',{421,403})
+    assert(textures[1].texture==421,'Elemental 2-target cleave casts Chain Lightning without Clearcasting')
+    UnitExists,UnitThreatSituation,UnitIsUnit=oldExists,oldThreat,oldIsUnit
+    cmd('single')
+end

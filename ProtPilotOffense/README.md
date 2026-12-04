@@ -1,3 +1,16 @@
+# Rotation Pilot 0.9.4
+
+## 0.9.4 Forever priority list fixes
+
+- Arms Warrior: fixed impossible `Heroic Strike` (`rage >= 101` -> `>= 80`) gate, removed tank `Thunder Clap`/`Demoralizing Shout` and conflicting stance-dance entries from Arms and Fury DPS lists.
+- DPS Paladins (Holy & Retribution): `Judgement` now recognizes all active Paladin seals (Light, Wisdom, Crusader, Justice, Fury, Command, Righteousness) instead of only Righteousness/Command.
+- Subtlety Rogue: moved `Slice and Dice` behind stealth openers (and gated on `>= 1` combo point), required `>= 4` combo points for `Rupture`, removed the `>= 60` energy wall on `Hemorrhage` so it beats `Sinister Strike`, and added `Death Mark` (`1316709`) duration tracking.
+- Holy/Discipline Priest: added `Holy Fire` (`14914`) duration tracking so it works in locked dungeons and forecasts cleanly.
+- Marksman Hunter: removed the unsupported `swing` gate from `Summon Hawk` (`1293241`).
+- Fire Mage AoE: restored `Evocation` (`12051`) and `Shoot` (`5019`) fallback.
+- Elemental Shaman 2-target cleave: uses `Chain Lightning` (`421`) without requiring Clearcasting.
+- Bear Druid: removed unreachable duplicate AoE `Swipe` branch and updated `TANK-ABILITIES.md` for `Pummel`, `Shield Bash`, and `Holy Shock`.
+
 # Rotation Pilot 0.9.3
 
 ## 0.9.3 memory, raid-event, and structure fixes

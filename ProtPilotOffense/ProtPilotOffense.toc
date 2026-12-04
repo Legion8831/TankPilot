@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Rotation Pilot
 ## Notes: Tank and DPS recommendations for all nine classes in WoW Forever.
-## Version: 0.9.3
+## Version: 0.9.4
 ## License: GPL-3.0-or-later
 ## SavedVariables: ProtPilotExorcismNPCs, ProtPilotOffenseBleedImmune, ProtPilotOffenseDB
 ## SavedVariablesPerCharacter: ProtPilotCharacterDB

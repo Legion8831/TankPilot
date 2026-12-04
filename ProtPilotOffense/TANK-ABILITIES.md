@@ -43,7 +43,7 @@ Source: https://metammo.com/wow-forever/spellbook/warrior
 | Mortal Strike | Manual |
 | Overpower | Manual |
 | Piercing Howl | Manual |
-| Pummel | Manual |
+| Pummel | Implemented |
 | Quick Strike | Manual |
 | Raging Blow | Manual |
 | Rallying Cry | Manual |
@@ -52,7 +52,7 @@ Source: https://metammo.com/wow-forever/spellbook/warrior
 | Rend | Implemented |
 | Retaliation | Manual |
 | Revenge | Implemented |
-| Shield Bash | Manual |
+| Shield Bash | Implemented |
 | Shield Block | Implemented |
 | Shield Slam | Implemented |
 | Shield Wall | Implemented |
@@ -105,7 +105,7 @@ Source: https://metammo.com/wow-forever/spellbook/paladin
 | Hammer of the Righteous | Manual |
 | Holy Light | Implemented |
 | Holy Shield | Implemented |
-| Holy Shock | Manual |
+| Holy Shock | Implemented |
 | Holy Strike | Implemented |
 | Holy Wrath | Implemented |
 | Horn of Lordaeron | Manual |

@@ -453,9 +453,9 @@ end
 local base={};for id,chain in pairs(D.chains) do for _,rank in ipairs(chain) do base[rank]=id end end
 function P.Base(id) return base[id] or id end
 -- Effect durations are only used for forecasting an action just recommended.
-local effectDurations={[772]=21,[6673]=120,[1160]=30,[7386]=30,[1978]=15,[1130]=120,
- [5570]=12,[8921]=12,[1079]=12,[1822]=9,[770]=40,[5171]=6,[1943]=16,[703]=18,
- [8050]=12,[589]=18,[2944]=24,[172]=18,[348]=15,[980]=24,[603]=60,[18265]=30,
+local effectDurations={[99]=30,[772]=21,[6343]=30,[6673]=120,[1160]=30,[7386]=30,[1978]=15,[1130]=120,
+ [5570]=12,[8921]=12,[1079]=12,[1822]=9,[770]=40,[5171]=6,[1943]=16,[703]=18,[1316709]=18,
+ [8050]=12,[589]=18,[2944]=24,[14914]=10,[172]=18,[348]=15,[980]=24,[603]=60,[18265]=30,
  [440892]=120,[2120]=8,[20154]=30,[20375]=30,[1311649]=30,[15473]=3600,[768]=3600,
  [24858]=3600,[11426]=60,[8075]=120,[8190]=60,[3599]=30}
 local selfEffects={[6673]=true,[5171]=true,[20154]=true,[20375]=true,[1311649]=true,
@@ -688,6 +688,13 @@ local fallbackEntries={
 local balanceFallback={{id=5176,gates={}}}
 local hunterRangedFallback={{id=3044,gates={}}}
 local hunterSurvivalFallback={{id=2973,gates={}},{id=3044,gates={}}}
+local paladinSealIDs={20154,20375,1311649,21082,20164,20165,20166}
+local function hasAnyPaladinSeal(ctx,m)
+    for _,sealID in ipairs(paladinSealIDs) do
+        if auraState(ctx,sealID,'player',m)==true then return true end
+    end
+    return false
+end
 local function candidate(ctx,m,e)
     local spell=resolve(ctx,e.id);if not spell then return end
     local id=P.Base(spell.id)
@@ -703,8 +710,7 @@ local function candidate(ctx,m,e)
         if m.used and m.used[id] then return end
     end
     if id==20271 and ctx.class=='PALADIN' then
-        local sealed=auraState(ctx,20154,'player',m)==true or auraState(ctx,20375,'player',m)==true
-        if not sealed then return end
+        if not hasAnyPaladinSeal(ctx,m) then return end
     end
     if (id==20154 or id==20375 or id==1311649) and ctx.class=='PALADIN' then
         if ctx.settings.seal=='manual' then return end

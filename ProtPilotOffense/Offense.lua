@@ -1,4 +1,4 @@
--- Rotation Pilot 0.9.3. All recommendations require a manual player action.
+-- Rotation Pilot 0.9.4. All recommendations require a manual player action.
 local addonName, NS = ...
 NS = NS or {}
 local spells, class, profile = {}, nil, nil
@@ -617,10 +617,6 @@ local function rotation(model)
         result=chooseSpell("primalBite","Primary damage and threat",model)
         if result then return result end
         if dumpReady("maul",model) then return entry("maul","Spend surplus Rage") end
-        if settings.aoe then
-            result=chooseSpell("swipe","Area threat",model)
-            if result then return result end
-        end
         if bleedAllowed() then
             result=chooseSpell("lacerate","Build bleed stacks and threat",model)
             if result then return result end
@@ -1537,7 +1533,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
         say("Movement="..tostring(survival.movementStatus).." | Dispel cue="..tostring(survival.dispelStatus))
         say("Survival: health="..tostring(survival and survival.healthStatus).." control="..tostring(survival and survival.controlStatus))
         say("Potions="..tostring(settings.potions).." breaks="..tostring(settings.breaks).." selfheal="..tostring(settings.selfheal))
-        say((NS.VERSION or "0.9.3").." | "..(class or "unknown").." | "..lastReason)
+        say((NS.VERSION or "0.9.4").." | "..(class or "unknown").." | "..lastReason)
         say("Seal="..settings.seal.." | health="..tostring(settings.health).." | DBM="..tostring(DBM~=nil)
             .." | demo="..tostring(settings.demo))
         for family,spell in pairs(spells) do

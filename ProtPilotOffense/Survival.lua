@@ -4,7 +4,7 @@
 -- readable-value preference, deterministic control-break selection and potion checks.
 local _, NS = ...
 NS = NS or {}
-NS.VERSION = '0.9.3'
+NS.VERSION = '0.9.4'
 local S = NS.Survival or {}
 NS.Survival = S
 local function safe(v)
