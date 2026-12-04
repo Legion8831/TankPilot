@@ -1,4 +1,4 @@
--- Rotation Pilot 0.9.4. All recommendations require a manual player action.
+-- Rotation Pilot 0.9.5. All recommendations require a manual player action.
 local addonName, NS = ...
 NS = NS or {}
 local spells, class, profile = {}, nil, nil
@@ -85,7 +85,7 @@ local function init()
         if settings.seal==nil or settings.seal=="righteousness" then settings.seal="auto" end
         settings.sealPolicyVersion=1
     end
-    local defaults={targetMode="auto", cooldowns=true, aoe=false, seal="auto", aura="auto", blessing="auto",
+    local defaults={targetMode="auto", cooldowns=true, aoe=false, seal="auto", aura="auto", blessing="auto", offgcd=true,
         locked=true, scale=1, showNames=true, showReason=true, showTitle=true, controlHints=true, health=true, dispelcue=true, potions=true, breaks=true, selfheal=true, visibility="auto", boss=true, reserve=30, mana=20, demo=false, rend=true}
     for k,v in pairs(defaults) do if settings[k]==nil then settings[k]=v end end
     if type(settings.thresholds)~="table" then settings.thresholds={} end
@@ -238,9 +238,30 @@ local function effectKey(family, unit)
     local guid=read(UnitGUID,"target")
     return family..":"..(guid or "selected")
 end
+-- Raid-buff equivalents so setup() never nags to overwrite Greater Blessings or Gift of the Wild.
+local buffEquivalents={
+    kings={25898}, -- Greater Blessing of Kings
+    might={25782,25916}, -- Greater Blessing of Might
+    mark={21849,21850}, -- Gift of the Wild
+}
+local paladinAnyBlessingIDs={25898,25782,25916,25899,20911,25894,25918,19742}
+local equivProbe={id=0,name=nil}
+local function hasAuraByIDList(list)
+    if not list then return false end
+    for _,id in ipairs(list) do
+        equivProbe.id=id
+        equivProbe.name=read(C_Spell and C_Spell.GetSpellName,id)
+        if aura(equivProbe,"player")==true then return true end
+    end
+    return false
+end
+local function hasEquivalentBuff(family)
+    return hasAuraByIDList(buffEquivalents[family])
+end
 local function due(family, unit, duration, model)
     local spell=spells[family]
     if not spell then return false end
+    if unit=="player" and hasEquivalentBuff(family) then return false end
     local key=effectKey(family,unit)
     local simulated=key and model and model.effects[key]
     if model and model.seal and unit=="player" and family~=model.seal and (family=="fury" or family=="righteousness") then return true end
@@ -253,6 +274,7 @@ local function due(family, unit, duration, model)
     return not applied or at>=applied+duration-1
 end
 local function active(family)
+    if hasEquivalentBuff(family) then return true end
     local present=aura(spells[family],"player")
     return present==true
 end
@@ -393,8 +415,10 @@ local function setup(model, combat)
         local result=(isTank and upkeep("righteousFury","player",model)) or (isTank and combat and utilitySeal(model)) or (isTank and upkeep(seal,"player",model))
         if result then return result end
         if not combat then
-            return upkeep(selectedBuff(settings.aura,"retribution","devotion"),"player",model)
-                or upkeep(selectedBuff(settings.blessing,"kings","might"),"player",model)
+            local auraUpkeep=upkeep(selectedBuff(settings.aura,"retribution","devotion"),"player",model)
+            if auraUpkeep then return auraUpkeep end
+            if settings.blessing=="auto" and hasAuraByIDList(paladinAnyBlessingIDs) then return nil end
+            return upkeep(selectedBuff(settings.blessing,"kings","might"),"player",model)
         end
     elseif class=="WARRIOR" then
         return upkeep("shout","player",model)
@@ -416,10 +440,12 @@ local function formNeeded()
         if type(form)=="number" and form~=18 then return "stance" end
     elseif class=="DRUID" then
         local form=read(GetShapeshiftFormID)
+        local bearSpell=spells.direBear and "direBear" or (spells.bear and "bear" or nil)
+        if not bearSpell then return nil end
         if type(form)=="number" then
-            if form~=5 and form~=8 then return spells.direBear and "direBear" or "bear" end
+            if form~=5 and form~=8 then return bearSpell end
         elseif read(UnitPowerType,"player")~=1 then
-            return spells.direBear and "direBear" or "bear"
+            return bearSpell
         end
     end
 end
@@ -468,7 +494,7 @@ local function rotation(model)
     end
     local result=setup(model,true)
     if result then return result end
-    if class=="WARRIOR" and not active("block") then
+    if class=="WARRIOR" and not settings.offgcd and not active("block") then
         local tanking=read(UnitThreatSituation,"player","target")==3
             or read(UnitIsUnit,"targettarget","player")==true
         if tanking then
@@ -660,7 +686,8 @@ local function advance(model, action)
     if family=="heroic" or family=="cleave" or family=="maul" then
         model.swingQueued=true
     elseif family~="judgement" and family~="swiftJudgement" and family~="block" and
-        not (action.interrupt and (action.baseID==1766 or action.baseID==2139 or action.baseID==6552)) then
+        not (action.interrupt and (action.baseID==1766 or action.baseID==2139 or action.baseID==6552
+            or action.baseID==425609 or action.baseID==96231 or action.baseID==410176 or action.baseID==106839)) then
         local info=read(C_Spell and C_Spell.GetSpellInfo,spell.id)
         local castTime=info and number(info.castTime)
         model.time=model.time+math.max(1.5,(castTime or 0)/1000,channels[catalog.Base(spell.id)] or 0)
@@ -1015,6 +1042,62 @@ end
 local healthSlots={makeHealthSlot()}
 local emergency=healthSlots[1].holder
 local emergencyIcon,emergencyLabel,emergencyKey=healthSlots[1].icon,healthSlots[1].label,healthSlots[1].key
+local offGCDHolder=CreateFrame("Frame",nil,frame)
+offGCDHolder:SetSize(44,44)
+offGCDHolder:SetPoint("TOPRIGHT",slots[1].holder,"TOPLEFT",-12,0)
+local offGCDIcon=offGCDHolder:CreateTexture(nil,"ARTWORK")
+offGCDIcon:SetAllPoints(offGCDHolder)
+offGCDIcon:SetTexCoord(.08,.92,.08,.92)
+local offGCDLabel=offGCDHolder:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
+offGCDLabel:SetPoint("TOP",offGCDHolder,"BOTTOM",0,-4)
+offGCDLabel:SetWidth(76)
+offGCDLabel:SetHeight(32)
+offGCDLabel:SetJustifyV("TOP")
+local offGCDHeading=offGCDHolder:CreateFontString(nil,"OVERLAY","GameFontNormalSmall")
+offGCDHeading:SetPoint("BOTTOMLEFT",offGCDHolder,"TOPLEFT",0,7)
+offGCDHeading:SetText("OFF-GCD")
+local offGCDSlot={holder=offGCDHolder,icon=offGCDIcon,label=offGCDLabel,key=keyOverlay(offGCDHolder),heading=offGCDHeading}
+offGCDHolder:Hide()
+NS.OffGCDSlot=offGCDSlot
+local offGCDModel={time=0,power=nil,cooldowns={},effects={}}
+local function offGCDAction(combat,target,urgent,queue)
+    if not (isTank and settings.offgcd and combat and target and not urgent) then return nil end
+    local nowFamily=queue[1] and queue[1].family
+    offGCDModel.power=number(read(UnitPower,"player"))
+    offGCDModel.swingQueued=false
+    if class=="WARRIOR" then
+        if not active("block") and nowFamily~="block" then
+            local tanking=read(UnitThreatSituation,"player","target")==3
+                or read(UnitIsUnit,"targettarget","player")==true
+            if tanking and usable(spells.block,offGCDModel,true) then
+                return entry("block","Block incoming melee (off-GCD)")
+            end
+        end
+        local dump=settings.aoe and spells.cleave and "cleave" or "heroic"
+        if nowFamily~=dump and dumpReady(dump,offGCDModel) then
+            return entry(dump,"Spend surplus Rage (off-GCD)")
+        end
+    elseif class=="DRUID" then
+        if nowFamily~="maul" and dumpReady("maul",offGCDModel) then
+            return entry("maul","Spend surplus Rage (off-GCD)")
+        end
+    elseif class=="PALADIN" then
+        if nowFamily and nowFamily~="judgement" and nowFamily~="swiftJudgement" and not sealFamilies[nowFamily] then
+            local seal=selectedSeal()
+            local sealActive=seal and not due(seal,"player",30,offGCDModel)
+            if settings.seal=="manual" then
+                for _,id in ipairs(manualSealIDs) do
+                    local learned=catalog.Resolve(byIDWrap,id)
+                    if learned and active(learned.family) then seal=id==1311649 and "fury" or learned.family; sealActive=true; break end
+                end
+            end
+            if seal=="fury" and anotherTankHasTarget() then sealActive=false end
+            if sealActive and usable(spells.judgement,offGCDModel) then
+                return entry("judgement","Judgement (off-GCD)")
+            end
+        end
+    end
+end
 local title=frame:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
 title:SetPoint("BOTTOMLEFT",frame,"TOPLEFT",0,30)
 local reason=frame:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
@@ -1113,6 +1196,7 @@ local function update()
     reason:SetShown(settings.showReason)
     for _,slot in ipairs(slots) do slot.label:SetShown(settings.showNames) end
     emergencyLabel:SetShown(settings.showNames)
+    offGCDSlot.label:SetShown(settings.showNames)
     dispelHeading:SetShown(settings.dispelcue and (spells.purify~=nil or spells.cleanse~=nil))
     idle=not (combat or target or preview or unlocked or settings.demo)
     catalog.ExpireEffects()
@@ -1126,7 +1210,7 @@ local function update()
         for _,spell in pairs(spells) do aura(spell,"player") end
     end
     if class=="PALADIN" and target then catalog.ObserveHolyTarget() end
-    if read(UnitIsDeadOrGhost,"player")==true then frame:Hide(); return end
+    if read(UnitIsDeadOrGhost,"player")==true then offGCDSlot.holder:Hide(); frame:Hide(); return end
     local control=settings.controlHints and target and catalog.ControlHint(class,bookEntries,controlReady)
     controlHint:SetText(control or "")
     local form=formNeeded()
@@ -1168,6 +1252,15 @@ local function update()
         slot.label:SetText(label)
         slot.holder:SetAlpha(i==1 and 1 or (action and .75 or .25))
     end
+    local offAction=not form and offGCDAction(combat,target,urgent,queue)
+    if offAction then
+        offGCDSlot.key:SetText(bindingFor(offAction.spell))
+        offGCDSlot.icon:SetTexture(offAction.spell.icon)
+        offGCDSlot.label:SetText(offAction.spell.name)
+        offGCDSlot.holder:Show()
+    else
+        offGCDSlot.holder:Hide()
+    end
     for _,slot in ipairs(healthSlots) do slot.holder:Hide() end
     if preview then
         local action=previewDefensive()
@@ -1180,7 +1273,16 @@ local function update()
     elseif combat and not urgent and settings.health and survival.Below(.5)==nil then
         local ok,painted=pcall(paintHealthBands)
         if not ok or not painted then
-            for _,slot in ipairs(healthSlots) do slot.holder:Hide() end
+            local offAction=not form and offGCDAction(combat,target,urgent,queue)
+    if offAction then
+        offGCDSlot.key:SetText(bindingFor(offAction.spell))
+        offGCDSlot.icon:SetTexture(offAction.spell.icon)
+        offGCDSlot.label:SetText(offAction.spell.name)
+        offGCDSlot.holder:Show()
+    else
+        offGCDSlot.holder:Hide()
+    end
+    for _,slot in ipairs(healthSlots) do slot.holder:Hide() end
             slots[1].holder:SetAlpha(1)
             survival.healthStatus="visual fallback unavailable"
         end
@@ -1190,7 +1292,10 @@ local function update()
         survival.Log('movement source',survival.movementStatus or 'unknown')
         survival.Log('next action',queue[1] and queue[1].spell.name or 'Wait')
     end
-    title:SetText(profile.label..(settings.aoe and " · AoE" or " · Single").." ("..enemyCount..")".." · Now / Forecast")
+    local looseCount=(isTank and combat and targets and targets.loose) or 0
+    if survival and looseCount>0 then survival.Log('loose mobs',tostring(looseCount)) end
+    local looseSuffix=looseCount>0 and (" |cffff5555· "..looseCount.." LOOSE|r") or ""
+    title:SetText(profile.label..(settings.aoe and " · AoE" or " · Single").." ("..enemyCount..")"..looseSuffix.." · Now / Forecast")
     reason:SetText(lastReason)
     if urgent then reason:SetText(lastReason.."; forecast assumes this action succeeds") end
     if settings.visibility=="combat" and not combat and not unlocked and not preview then frame:Hide()
@@ -1442,7 +1547,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
             settings.bossSpells[tonumber(id)]=kind~="clear" and kind or nil
             say("Boss mapping updated.")
         end
-    elseif key=="dispelcue" or key=="potions" or key=="breaks" or key=="selfheal" then
+    elseif key=="dispelcue" or key=="potions" or key=="breaks" or key=="selfheal" or key=="offgcd" then
         if value=="on" or value=="off" then settings[key]=value=="on" end
     elseif key=="visibility" and (value=="always" or value=="combat" or value=="auto") then settings.visibility=value
     elseif command=="exorcism dungeon on" or command=="exorcism dungeon off" then
@@ -1533,7 +1638,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
         say("Movement="..tostring(survival.movementStatus).." | Dispel cue="..tostring(survival.dispelStatus))
         say("Survival: health="..tostring(survival and survival.healthStatus).." control="..tostring(survival and survival.controlStatus))
         say("Potions="..tostring(settings.potions).." breaks="..tostring(settings.breaks).." selfheal="..tostring(settings.selfheal))
-        say((NS.VERSION or "0.9.4").." | "..(class or "unknown").." | "..lastReason)
+        say((NS.VERSION or "0.9.5").." | "..(class or "unknown").." | "..lastReason)
         say("Seal="..settings.seal.." | health="..tostring(settings.health).." | DBM="..tostring(DBM~=nil)
             .." | demo="..tostring(settings.demo))
         for family,spell in pairs(spells) do
@@ -1546,7 +1651,7 @@ SlashCmdList.PROTPILOTOFFENSE=function(message)
         say("/rpilot blessing auto|kings|might|manual; health on|off; demo on|off; boss on|off")
         say("/rpilot threshold DEFENSIVE|potion|selfheal PERCENT; potions|breaks|selfheal on|off; visibility auto|always|combat")
         say("/rpilot bossmap SPELLID physical|magic|any|clear; reserve NUMBER; mana PERCENT; bleed immune|clear|on|off")
-        say("/rpilot exorcism dungeon on|off")
+        say("/rpilot exorcism dungeon on|off; offgcd on|off")
     end
     preview=preview and command=="healthtest preview"
     update()

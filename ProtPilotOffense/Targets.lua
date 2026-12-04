@@ -2,10 +2,13 @@
 -- Adapted from JustAC GetEngagedEnemyCount, Copyright (C) 2024-2026 wealdly.
 -- Counts engaged enemies, not every visible or neutral creature. No CVars changed.
 local _, NS = ...
-local T = {count=1,source='not scanned'}
+local T = {count=1,loose=0,looseUntargeted=0,source='not scanned'}
 NS.Targets = T
-local NAMEPLATES = {}
-for i=1,40 do NAMEPLATES[i]='nameplate'..i end
+local NAMEPLATES,NAMEPLATE_TARGETS = {},{}
+for i=1,40 do
+    NAMEPLATES[i]='nameplate'..i
+    NAMEPLATE_TARGETS[i]='nameplate'..i..'target'
+end
 local function read(fn,...)
     if type(fn)~='function' then return nil end
     local ok,v=pcall(fn,...)
@@ -13,13 +16,14 @@ local function read(fn,...)
     return v
 end
 function T.Update(mode)
-    if mode=='single' or mode=='aoe' then T.at=nil end
+    if mode=='single' or mode=='aoe' then T.at=nil; T.loose=0; T.looseUntargeted=0 end
     if mode=='single' then T.count=1;T.source='manual single';return 1 end
     if mode=='aoe' then T.count=4;T.source='manual AoE';return 4 end
     local now=GetTime()
     if T.at and now-T.at<.25 and T.mode==mode then return T.count end
     T.at=now;T.mode=mode
-    local count,unknown,targetSeen,identityUnknown=0,false,false,false
+    local grouped=read(IsInGroup)==true
+    local count,loose,looseUntargeted,unknown,targetSeen,identityUnknown=0,0,0,false,false,false
     for i=1,40 do
         local unit=NAMEPLATES[i]
         local exists=read(UnitExists,unit)
@@ -30,6 +34,10 @@ function T.Update(mode)
                 count=count+1
                 local same=read(UnitIsUnit,unit,'target')
                 if same==true then targetSeen=true elseif same==nil then identityUnknown=true end
+                if grouped and (threat==0 or threat==1) and read(UnitGroupRolesAssigned,NAMEPLATE_TARGETS[i])~='TANK' then
+                    loose=loose+1
+                    if same==false then looseUntargeted=looseUntargeted+1 end
+                end
             elseif read(UnitAffectingCombat,unit)==true then
                 -- Combat alone does not prove this mob belongs to our pull.
                 unknown=true
@@ -42,6 +50,8 @@ function T.Update(mode)
         count=count+1
     end
     if not targetSeen and count==0 and read(UnitCanAttack,'player','target')==true then count=1 end
+    T.loose=loose
+    T.looseUntargeted=looseUntargeted
     -- Delay a downgrade briefly to avoid flicker when nameplates churn.
     if count<T.count and T.source=='engaged nameplates' and T.lastHigher and now-T.lastHigher<.6 then return T.count end
     T.lastHigher=now

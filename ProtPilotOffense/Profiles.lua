@@ -368,7 +368,8 @@ local extras={HUNTER={19574,3045},MAGE={12042},ROGUE={13877,1943},SHAMAN={16166}
     WARRIOR={12328},PALADIN={20375,20165,20166,879,2812,24275},PRIEST={10060}}
 -- Register these as ordinary learned spell families so the same rank,
 -- readiness and affordability checks apply to interrupts and attacks.
-P.interrupts={WARRIOR={6552,72},ROGUE={1766},MAGE={2139},SHAMAN={8042}}
+P.interrupts={WARRIOR={6552,72},ROGUE={1766},MAGE={2139},SHAMAN={8042},
+    PALADIN={425609,96231},DRUID={410176,106839}}
 P.personalGuard={ROGUE=5277,HUNTER=19263,MAGE=11426,PRIEST=19236}
 local tanks={WARRIOR='protection',PALADIN='protection',DRUID='feral_bear'}
 local treeOrder={WARRIOR={'arms','fury','protection'},PALADIN={'holy','protection','retribution'},

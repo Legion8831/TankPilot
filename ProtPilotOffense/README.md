@@ -1,3 +1,12 @@
+# Rotation Pilot 0.9.5
+
+## 0.9.5 Tanking upgrades
+
+- **Dedicated Off-GCD tank pip:** Shows off-GCD tank actions (`Shield Block`, `Heroic Strike`, `Cleave` for Prot Warrior; `Maul` for Bear Druid; off-GCD `Judgement` for Prot Paladin when another GCD spell is in `NOW`) beside `NOW` without displacing your primary GCD queue. Toggle under **Rotation** or with `/rpilot offgcd on|off`.
+- **Loose-mob threat radar:** Piggybacks on the existing nameplate scan in [Targets.lua](Targets.lua) (zero extra nameplate scans) to count engaged group enemies with low/lost player threat that aren't held by another assigned tank, surfacing `· N LOOSE` in the title bar.
+- **Raid-buff equivalence:** Out-of-combat buff checks now recognize `Greater Blessing of Kings`, `Greater Blessing of Might`, `Greater Blessing of Sanctuary`, `Greater Blessing of Wisdom`, and `Gift of the Wild` so the helper won't prompt overwriting raid buffs with 5-minute or single-target versions.
+- **Complete tank interrupts:** Added Forever Paladin `Rebuke` (`425609`) and Bear Druid `Skull Bash` (`410176`) as off-GCD interrupts alongside Warrior `Pummel` and `Shield Bash`.
+
 # Rotation Pilot 0.9.4
 
 ## 0.9.4 Forever priority list fixes

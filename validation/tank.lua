@@ -1216,3 +1216,87 @@ do
     UnitExists,UnitThreatSituation,UnitIsUnit=oldExists,oldThreat,oldIsUnit
     cmd('single')
 end
+
+-- 0.9.5 regressions: off-GCD tank pip, loose-mob radar, raid-buff equivalence, and tank interrupts.
+do
+    -- 1. Off-GCD tank pip: Warrior Shield Block / Heroic Strike, Bear Maul, Paladin off-GCD Judgement.
+    local oldSecrets,oldAuras=C_Secrets,C_UnitAuras
+    local oldGroup,oldThreat,oldIsUnit,oldCasting=IsInGroup,UnitThreatSituation,UnitIsUnit,UnitCastingInfo
+    local oldRole,oldExists=UnitGroupRolesAssigned,UnitExists
+    C_Secrets={ShouldSpellAuraBeSecret=function() return false end}
+    C_UnitAuras={GetPlayerAuraBySpellID=function(id) return auraMap['player:'..id] end}
+    IsInGroup=function() return false end
+    UnitThreatSituation=function() return 3 end
+    UnitIsUnit=function(a,b) return a=='targettarget' and b=='player' or a==b end
+    UnitCastingInfo=nil
+    auraMap={}
+    ProtPilotCharacterDB={profile='protection'};power=80;cmd('single');cmd('offgcd on')
+    fresh('WARRIOR',{2565,23922,78})
+    assert(textures[1].texture==23922,'Warrior NOW stays on Shield Slam while Shield Block moves to off-GCD pip')
+    assert(NS.OffGCDSlot.holder.shown and NS.OffGCDSlot.icon.texture==2565,'off-GCD pip shows Shield Block')
+    cd[2565]=true;tick()
+    assert(textures[1].texture==23922 and NS.OffGCDSlot.holder.shown and NS.OffGCDSlot.icon.texture==78,'off-GCD pip falls through to Heroic Strike dump')
+    cd[2565]=nil;cmd('offgcd off')
+    assert(not NS.OffGCDSlot.holder.shown and textures[1].texture==2565,'disabling off-GCD pip restores Shield Block in NOW')
+    cmd('offgcd on')
+
+    ProtPilotCharacterDB={profile='feral_bear'};power=80
+    fresh('DRUID',{407995,6807})
+    assert(textures[1].texture==407995 and NS.OffGCDSlot.holder.shown and NS.OffGCDSlot.icon.texture==6807,'Bear shows Primal Bite in NOW and Maul in off-GCD pip')
+    power=20;tick()
+    assert(not NS.OffGCDSlot.holder.shown,'low rage hides Bear Maul pip')
+
+    ProtPilotCharacterDB={profile='protection'};power=100;cmd('seal righteousness')
+    fresh('PALADIN',{20154,20925,20271,679})
+    auraMap={['player:20154']={expirationTime=clock+25}}
+    tick()
+    assert(textures[1].texture==20925 and NS.OffGCDSlot.holder.shown and NS.OffGCDSlot.icon.texture==20271,'Paladin shows Holy Shield in NOW and Judgement in off-GCD pip')
+    cd[20925]=true;tick()
+    assert(textures[1].texture==20271 and not NS.OffGCDSlot.holder.shown,'Judgement in NOW does not duplicate into off-GCD pip')
+    cmd('seal auto')
+
+    -- 2. Loose-mob threat radar counts engaged mobs with lost threat not held by another tank.
+    IsInGroup=function() return true end
+    UnitExists=function(u) return u=='target' or u=='nameplate1' or u=='nameplate2' or u=='nameplate3' end
+    UnitIsUnit=function(a,b) return a==b or (a=='nameplate1' and b=='target') end
+    UnitThreatSituation=function(_,u) return u=='nameplate1' and 3 or 0 end
+    UnitGroupRolesAssigned=function(u) return u=='nameplate3target' and 'TANK' or 'DAMAGER' end
+    clock=clock+10
+    assert(ProtPilotTargets.Update('auto')==3)
+    assert(ProtPilotTargets.loose==1 and ProtPilotTargets.looseUntargeted==1,'detect 1 untargeted loose mob while ignoring other tank target')
+    IsInGroup=function() return false end
+    clock=clock+1
+    assert(ProtPilotTargets.Update('auto')==3 and ProtPilotTargets.loose==0,'solo play never flags loose group mobs')
+
+    -- 3. Raid-buff equivalence: Greater Blessings and Gift of the Wild satisfy out-of-combat buff checks.
+    combat=false;power=100
+    ProtPilotCharacterDB={profile='protection'};cmd('blessing auto');cmd('aura manual')
+    fresh('PALADIN',{20217,19740});combat=false
+    auraMap={['player:25898']={expirationTime=clock+900}}
+    tick()
+    assert(textures[1].texture~=20217 and textures[1].texture~=19740,'Greater Blessing of Kings prevents overwriting with 5-min blessing')
+    auraMap={['player:25899']={expirationTime=clock+900}}
+    tick()
+    assert(textures[1].texture~=20217 and textures[1].texture~=19740,'Greater Blessing of Sanctuary respected in auto blessing mode')
+    cmd('aura auto')
+
+    ProtPilotCharacterDB={profile='feral_bear'}
+    fresh('DRUID',{1126});combat=false
+    auraMap={['player:21849']={expirationTime=clock+1800}}
+    tick()
+    assert(textures[1].texture~=1126,'Gift of the Wild satisfies Mark of the Wild check')
+
+    -- 4. Tank interrupts: Paladin Rebuke (425609) and Bear Druid Skull Bash (410176).
+    auraMap={}
+    UnitCastingInfo=function(u) if u=='target' then return 'Dark Bolt',nil,nil,clock*1000,(clock+2)*1000,nil,nil,false end end
+    ProtPilotCharacterDB={profile='protection'};power=100
+    fresh('PALADIN',{425609,679})
+    assert(textures[1].texture==425609 and textures[2].texture==679,'Paladin Rebuke interrupts and queues Holy Strike')
+    ProtPilotCharacterDB={profile='feral_bear'};power=100
+    fresh('DRUID',{410176,407995})
+    assert(textures[1].texture==410176 and textures[2].texture==407995,'Druid Skull Bash interrupts and queues Primal Bite')
+
+    C_Secrets,C_UnitAuras=oldSecrets,oldAuras
+    IsInGroup,UnitThreatSituation,UnitIsUnit,UnitCastingInfo=oldGroup,oldThreat,oldIsUnit,oldCasting
+    UnitGroupRolesAssigned,UnitExists=oldRole,oldExists
+end

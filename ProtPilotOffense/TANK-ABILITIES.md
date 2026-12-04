@@ -123,7 +123,7 @@ Source: https://metammo.com/wow-forever/spellbook/paladin
 | Light's Vigil | Manual |
 | Oath of Light | Manual |
 | Purify | Implemented |
-| Rebuke | Manual |
+| Rebuke | Implemented |
 | Redemption | Manual |
 | Repentance | Manual |
 | Retribution Aura | Implemented |
@@ -209,7 +209,7 @@ Source: https://metammo.com/wow-forever/spellbook/druid
 | Rip | Manual |
 | Shifting Power | Manual |
 | Shred | Manual |
-| Skull Bash | Manual |
+| Skull Bash | Implemented |
 | Soothe Animal | Manual |
 | Starfall | Manual |
 | Starfire | Manual |
